@@ -50,8 +50,8 @@ impl GuiRenderer {
         self.gui_element_instance_list.clear();
         for gui_element in &manager.gui_list {
             // At the highest level the "parent" is the window itself. I.e. x and y of 0.0 with the logical width and height
-            let gui_render_instance = gui_element.generate_gui_element_instance(0.0, 0.0, render_engine.window_logical_width, render_engine.window_logical_height, render_engine);
-            self.gui_element_instance_list.push(gui_render_instance);
+            let mut gui_render_instance = gui_element.generate_gui_element_instance(0.0, 0.0, render_engine.window_logical_width, render_engine.window_logical_height, render_engine);
+            self.gui_element_instance_list.append(&mut gui_render_instance);
         }
         self.gui_element_instance_list.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
@@ -67,32 +67,56 @@ impl GuiRenderer {
 }
 
 #[derive(Clone, Copy)]
-pub enum GuiValue {
-    Pixels(f32),
-    Percent(f32)
+pub struct GuiLayoutAttributes {
+    pub position_mode: GuiPositionMode,
+    pub min_size: Vec2,
+    pub max_size: Vec2
 }
 
-impl GuiValue {
-    pub fn convert_to_logical(&self, parent_value: f32) -> f32 {
-        match self {
-            GuiValue::Pixels(px) => *px,
-            GuiValue::Percent(pct) => parent_value * 0.01 * pct,
+#[derive(Clone, Copy)]
+pub enum GuiPositionMode {
+    Flow,
+    Anchored {
+        anchor_left: f32,
+        anchor_top: f32,
+        anchor_right: f32,
+        anchor_bottom: f32,
+        anchor_offset_left: f32,
+        anchor_offset_top: f32,
+        anchor_offset_right: f32,
+        anchor_offset_bottom: f32
+    }
+}
+
+impl GuiLayoutAttributes {
+    fn calculate_position_and_size(&self, parent_position: Vec2, parent_size: Vec2) -> (Vec2, Vec2) {
+
+        match self.position_mode  {
+            GuiPositionMode::Flow => todo!(),
+            GuiPositionMode::Anchored { anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom } => {
+                let left_anchor = parent_position.x + (parent_size.x * anchor_left);
+                let right_anchor = parent_position.x + (parent_size.x * anchor_right);
+                let top_anchor = parent_position.y + (parent_size.y * anchor_top);
+                let bottom_anchor = parent_position.y + (parent_size.y * anchor_bottom);
+
+                let left_position = left_anchor + anchor_offset_left;
+                let right_position = right_anchor + anchor_offset_right;
+                let top_position = top_anchor + anchor_offset_top;
+                let bottom_position = bottom_anchor + anchor_offset_bottom;
+
+                let width =  (right_position - left_position).clamp(self.min_size.x, self.max_size.x);
+                let height = (bottom_position - top_position).clamp(self.min_size.y, self.max_size.y);
+
+                (Vec2::new(left_position, top_position), Vec2::new(width, height))
+            }
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct GuiAttributes {
-    left: GuiValue,
-    top: GuiValue,
-    width: GuiValue,
-    height: GuiValue,
-    color: Vec3
-}
-
 pub trait GuiElement {
-    fn get_gui_attributes(&self) -> GuiAttributes;
-    fn generate_gui_element_instance(&self, parent_left: f32, parent_top: f32, parent_width: f32, parent_height: f32, render_engine: &RenderEngine) -> GuiElementInstance;
+    fn get_children(&self) -> &[Box<dyn GuiElement>];
+
+    fn generate_gui_element_instance(&self, parent_left: f32, parent_top: f32, parent_width: f32, parent_height: f32, render_engine: &RenderEngine) -> Vec<GuiElementInstance>;
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
