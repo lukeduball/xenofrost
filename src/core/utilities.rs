@@ -50,11 +50,11 @@ impl<T> DerefMut for Entry<T> {
     }
 }
 
-pub struct WorldVec<T> {
+pub struct HandleVec<T> {
     vector: Vec<Entry<T>>
 }
 
-impl<T> WorldVec<T> {
+impl<T> HandleVec<T> {
     pub fn new() -> Self {
         Self {
             vector: Vec::new()
@@ -98,7 +98,7 @@ impl<T> WorldVec<T> {
     }
 }
 
-impl<T> Index<usize> for WorldVec<T> {
+impl<T> Index<usize> for HandleVec<T> {
     type Output = Entry<T>;
 
     fn index(&self, index: usize) -> &Self::Output {
@@ -106,7 +106,7 @@ impl<T> Index<usize> for WorldVec<T> {
     }
 }
 
-impl <'a, T> IntoIterator for &'a WorldVec<T> {
+impl <'a, T> IntoIterator for &'a HandleVec<T> {
     type Item = &'a Entry<T>;
 
     type IntoIter = std::slice::Iter<'a, Entry<T>>;
@@ -116,7 +116,7 @@ impl <'a, T> IntoIterator for &'a WorldVec<T> {
     }
 }
 
-impl <'a, T> IntoIterator for &'a mut WorldVec<T> {
+impl <'a, T> IntoIterator for &'a mut HandleVec<T> {
     type Item = &'a mut Entry<T>;
 
     type IntoIter = std::slice::IterMut<'a, Entry<T>>;
@@ -126,7 +126,7 @@ impl <'a, T> IntoIterator for &'a mut WorldVec<T> {
     }
 }
 
-impl<T> IntoIterator for WorldVec<T> {
+impl<T> IntoIterator for HandleVec<T> {
     type Item = Entry<T>;
     type IntoIter = std::vec::IntoIter<Self::Item>;
 
