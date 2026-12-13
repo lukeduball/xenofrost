@@ -67,6 +67,22 @@ impl GuiRenderer {
 }
 
 #[derive(Clone, Copy)]
+pub enum GuiAlign {
+    Start,
+    Center,
+    End,
+    Stretch
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct GuiEdges {
+    pub top: f32,
+    pub left: f32,
+    pub right: f32,
+    pub bottom: f32
+}
+
+#[derive(Clone, Copy)]
 pub struct GuiLayoutAttributes {
     pub position_mode: GuiPositionMode,
     pub min_size: Vec2,
@@ -75,7 +91,12 @@ pub struct GuiLayoutAttributes {
 
 #[derive(Clone, Copy)]
 pub enum GuiPositionMode {
-    Flow,
+    Flow {
+        grow: f32,
+        align_self: GuiAlign,
+        padding: GuiEdges,
+        margin: GuiEdges
+    },
     Anchored {
         anchor_left: f32,
         anchor_top: f32,
@@ -92,7 +113,9 @@ impl GuiLayoutAttributes {
     fn calculate_position_and_size(&self, parent_position: Vec2, parent_size: Vec2) -> (Vec2, Vec2) {
 
         match self.position_mode  {
-            GuiPositionMode::Flow => todo!(),
+            GuiPositionMode::Flow {grow, align_self, padding, margin} => {
+                (parent_position, parent_size)
+            },
             GuiPositionMode::Anchored { anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom } => {
                 let left_anchor = parent_position.x + (parent_size.x * anchor_left);
                 let right_anchor = parent_position.x + (parent_size.x * anchor_right);

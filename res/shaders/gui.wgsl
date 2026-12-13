@@ -39,7 +39,6 @@ fn vs_main(
     out.tex_coords.y = 0.0;
     let index = INDICES[vertex_index];
     var relative_position = vec2(VERTICES[index].xy * instance.size);
-    relative_position.y *= aspect_ratio_uniform.aspect_ratio;
     out.clip_position = vec4(instance.position + relative_position, 0.0, 1.0);
     out.color = instance.color;
 
