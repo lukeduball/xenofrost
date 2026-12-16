@@ -212,6 +212,17 @@ impl<T> SlotMap<T> {
             Slot::Vacant { .. } => unreachable!()
         }
     }
+
+    pub fn contains_key(&self, key: SlotKey) -> bool {
+        if let Some(slot) = self.slots.get(key.index) {
+            match slot {
+                Slot::Occupied { version, .. } if *version == key.version => return true,
+                _ => {}
+            }
+        }
+
+        false
+    }
 }
 
 pub struct SecondarySlot<T> {

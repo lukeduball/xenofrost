@@ -14,10 +14,51 @@ pub struct GuiContext {
     pub nodes: SlotMap<GuiNode>
 }
 
+pub struct GuiTrees {
+    trees: SlotMap<GuiTree>,
+    draw_order: Vec<SlotKey>
+}
+
+impl GuiTrees {
+    fn new() -> Self {
+        Self {
+            trees: SlotMap::new(),
+            draw_order: Vec::new()
+        }
+    }
+
+    pub fn create_tree(&mut self, root_key: SlotKey) -> SlotKey {
+        let id = self.trees.insert(GuiTree::new(root_key));
+        self.draw_order.push(id);
+        id
+    }
+
+    pub fn remove_tree(&mut self, tree_key: SlotKey) -> Option<GuiTree> {
+        self.draw_order.retain(|&t| t != tree_key);
+        self.trees.remove(tree_key)
+    }
+
+    pub fn get_tree(&self, tree_key: SlotKey) -> Option<&GuiTree> {
+        self.trees.get(tree_key)
+    }
+
+    pub fn get_tree_mut(&mut self, tree_key: SlotKey) -> Option<&mut GuiTree> {
+        self.trees.get_mut(tree_key)
+    }
+
+    pub fn bring_tree_to_front(&mut self, tree_key: SlotKey) {
+        if self.trees.contains_key(tree_key) {
+            self.draw_order.retain(|&t| t != tree_key);
+            self.draw_order.push(tree_key);
+        }
+    }
+}
+
 pub struct GuiTree {
     root: SlotKey,
     order_cache: Vec<SlotKey>,
-    order_dirty: bool
+    order_dirty: bool,
+    render_dirty: bool
 }
 
 impl GuiTree {
@@ -25,7 +66,8 @@ impl GuiTree {
         Self {
             root,
             order_cache: Vec::new(),
-            order_dirty: true
+            order_dirty: true,
+            render_dirty: true
         }
     }
 
@@ -59,33 +101,26 @@ pub struct GuiNode {
 
 pub struct GuiManager {
     pub gui_context: GuiContext,
-    gui_list: Vec<GuiTree>,
+    pub gui_trees: GuiTrees
 }
 
 impl GuiManager {
     pub fn new() -> Self {
         Self {
             gui_context: GuiContext { nodes: SlotMap::new() },
-            gui_list: Vec::new()
+            gui_trees: GuiTrees::new()
         }
     }
 
     pub fn update(&mut self) {
-        for gui_tree in &mut self.gui_list {
-            // Update the order cache if it is dirty
-            if gui_tree.order_dirty {
-                gui_tree.update_order_cache(&self.gui_context);
-            }
+        for &gui_tree_key in &self.gui_trees.draw_order {
+            if let Some(gui_tree) = self.gui_trees.trees.get_mut(gui_tree_key) {
+                // Update the order cache if it is dirty
+                if gui_tree.order_dirty {
+                    gui_tree.update_order_cache(&self.gui_context);
+                }
+            } 
         }
-    }
-
-    pub fn add_gui(&mut self, gui: GuiTree) {
-        self.gui_list.push(gui);
-    }
-
-    // Need to provide the GuiElement handle to remove
-    pub fn remove_gui(&mut self) {
-
     }
  }
 
@@ -99,7 +134,8 @@ impl GuiManager {
 pub struct GuiRenderer {
     gui_pipeline: wgpu::RenderPipeline,
     gui_rects: SecondaryMap<GuiRect>,
-    gui_element_instance_list: VecBuffer<GuiElementInstance>
+    gui_gpu_instance_lists: SecondaryMap<VecBuffer<GuiElementInstance>>,
+    gui_draw_order: Vec<SlotKey>
 }
 
 impl GuiRenderer {
@@ -112,18 +148,26 @@ impl GuiRenderer {
         Self {
             gui_pipeline: create_gui_pipeline(device, config, texture_bind_group_layout, aspect_ratio_bind_group_layout),
             gui_rects: SecondaryMap::new(),
-            gui_element_instance_list: VecBuffer::new(device, "Gui Instances", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST)
+            gui_gpu_instance_lists: SecondaryMap::new(),
+            gui_draw_order: Vec::new()
         }
     }
 
-    pub fn prepare_gui_render_instances(&mut self, manager: &GuiManager, render_engine: &RenderEngine) {
-        self.gui_element_instance_list.clear();
-        for gui_tree in &manager.gui_list {
-            self.compute_layout(gui_tree ,&manager.gui_context, render_engine.window_logical_width, render_engine.window_logical_height);
-            let mut gui_element_instances = self.generate_gui_render_instances_from_gui_tree(gui_tree, &manager.gui_context, render_engine);
-            self.gui_element_instance_list.append(&mut gui_element_instances);
+    pub fn prepare_gui_render_instances(&mut self, gui_trees: &mut GuiTrees, gui_context: &GuiContext, render_engine: &RenderEngine) {
+        let draw_order = gui_trees.draw_order.clone();
+
+        for &gui_tree_key in &draw_order {
+            if let Some(gui_tree) = gui_trees.get_tree_mut(gui_tree_key) {
+                self.compute_layout(gui_tree, gui_context, render_engine.window_logical_width, render_engine.window_logical_height);
+                
+                if gui_tree.render_dirty {
+                    self.upload_gui_render_instance_to_gpu(gui_tree_key, gui_tree, gui_context, render_engine);
+                    gui_tree.render_dirty = false;
+                }
+            }
         }
-        self.gui_element_instance_list.update_buffer_data(&render_engine.device, &render_engine.queue);
+
+        self.gui_draw_order = draw_order;
     }
 
     fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &GuiContext, viewport_width: f32, viewport_height: f32) {
@@ -293,13 +337,19 @@ impl GuiRenderer {
         }
     }
 
-    fn generate_gui_render_instances_from_gui_tree(&self, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) -> Vec<GuiElementInstance> {
-        let mut gui_instance_list = Vec::new();
-        
+    fn upload_gui_render_instance_to_gpu(&mut self, gui_tree_key: SlotKey, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) {
+        let gui_gpu_vec_buffer = if let Some(vec_buffer) = self.gui_gpu_instance_lists.get_mut(gui_tree_key) {
+            vec_buffer.clear();
+            vec_buffer
+        } else {
+            self.gui_gpu_instance_lists.insert(gui_tree_key, VecBuffer::new(&render_engine.device, "Gui Tree", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST));
+            self.gui_gpu_instance_lists.get_mut(gui_tree_key).unwrap()
+        };
+
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
                 if let Some(final_rect) = self.gui_rects.get(key) {
-                    gui_instance_list.push(GuiElementInstance {
+                    gui_gpu_vec_buffer.push(GuiElementInstance {
                         position: render_engine.convert_coordinates_to_view_space(final_rect.final_position),
                         size: render_engine.convert_extents_to_view_space(final_rect.final_size),
                         color: node.style_attributes.color
@@ -308,16 +358,20 @@ impl GuiRenderer {
             }
         }
 
-        gui_instance_list
+        gui_gpu_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
 
-    pub fn render(&self, render_pass: &mut wgpu::RenderPass, texture_atlas_bind_group: &wgpu::BindGroup, aspect_ratio_bind_group: &wgpu::BindGroup) {
-        render_pass.set_pipeline(&self.gui_pipeline);
-        render_pass.set_vertex_buffer(0, self.gui_element_instance_list.get_buffer().slice(..));
-        render_pass.set_bind_group(0, texture_atlas_bind_group, &[]);
-        render_pass.set_bind_group(1, aspect_ratio_bind_group, &[]);
-        // There are 6 indices that need to be drawn
-        render_pass.draw(0..6, 0..self.gui_element_instance_list.len() as u32);
+    pub fn render(&self, render_pass: &mut wgpu::RenderPass, texture_atlas_bind_group: &wgpu::BindGroup, aspect_ratio_bind_group: &wgpu::BindGroup) { 
+        for &tree_key in &self.gui_draw_order {
+            if let Some(gui_instance_buffer) = self.gui_gpu_instance_lists.get(tree_key) {
+                render_pass.set_pipeline(&self.gui_pipeline);
+                render_pass.set_vertex_buffer(0, gui_instance_buffer.get_buffer().slice(..));
+                render_pass.set_bind_group(0, texture_atlas_bind_group, &[]);
+                render_pass.set_bind_group(1, aspect_ratio_bind_group, &[]);
+                // There are 6 indices that need to be drawn
+                render_pass.draw(0..6, 0..gui_instance_buffer.len() as u32);
+            }
+        }
     }
 }
 
