@@ -135,6 +135,144 @@ impl<T> IntoIterator for HandleVec<T> {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SlotKey {
+    index: usize,
+    version: u32
+}
+
+enum Slot<T> {
+    Occupied { value: T, version: u32},
+    Vacant { next_free_index: Option<usize>, version: u32 }
+}
+
+pub struct SlotMap<T> {
+    slots: Vec<Slot<T>>,
+    free_head: Option<usize>
+}
+
+impl<T> SlotMap<T> {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            free_head: None
+        }
+    }
+
+    pub fn insert(&mut self, value: T) -> SlotKey {
+        if let Some(index) = self.free_head {
+            let (next_free_index, version) = match self.slots[index] {
+                Slot::Vacant { next_free_index, version } => (next_free_index, version),
+                Slot::Occupied { .. } => unreachable!("Corrupted free list!")
+            };
+
+            self.free_head = next_free_index;
+            self.slots[index] = Slot::Occupied { value, version };
+
+            SlotKey { index, version }
+        }
+        else {
+            let index = self.slots.len();
+            let version = 1;
+            self.slots.push(Slot::Occupied { value, version });
+
+            SlotKey { index, version }
+        }
+    }
+
+    pub fn get(&self, key: SlotKey) -> Option<&T> {
+        match self.slots.get(key.index)? {
+            Slot::Occupied { value, version } if *version == key.version => Some(value),
+            _ => None
+        }
+    }
+
+    pub fn get_mut(&mut self, key: SlotKey) -> Option<&mut T> {
+        match self.slots.get_mut(key.index)? {
+            Slot::Occupied { value, version } if *version == key.version => Some(value),
+            _ => None
+        }
+    }
+
+    pub fn remove(&mut self, key: SlotKey) -> Option<T> {
+        let slot = self.slots.get_mut(key.index)?;
+
+        match slot {
+            Slot::Occupied { version, .. } if *version == key.version => {},
+            _ => return None
+        };
+
+        let next_version = key.version + 1;
+        let old_slot = std::mem::replace(slot, Slot::Vacant { next_free_index: self.free_head, version: next_version });
+
+        self.free_head = Some(key.index);
+
+        match old_slot {
+            Slot::Occupied { value, .. } => Some(value),
+            Slot::Vacant { .. } => unreachable!()
+        }
+    }
+}
+
+pub struct SecondarySlot<T> {
+    value: T,
+    version: u32
+}
+
+pub struct SecondaryMap<T> {
+    slots: Vec<Option<SecondarySlot<T>>>
+}
+
+impl<T> SecondaryMap<T> {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new()
+        }
+    }
+
+    pub fn insert(&mut self, key: SlotKey, value: T) -> Option<T> {
+        // Grow this Vec if the original SlotMap has allocated higher indices
+        if key.index >= self.slots.len() {
+            self.slots.resize_with(key.index + 1, || None);
+        }
+
+        let new_slot = SecondarySlot {
+            value,
+            version: key.version
+        };
+
+        match self.slots[key.index].replace(new_slot) {
+            Some(old) if key.version == old.version => Some(old.value),
+            _ => None
+        }
+    }
+
+    pub fn get(&self, key: SlotKey) -> Option<&T> {
+        match self.slots.get(key.index)? {
+            Some(slot) if key.version == slot.version => Some(&slot.value),
+            _ => None
+        }
+    }
+
+    pub fn get_mut(&mut self, key: SlotKey) -> Option<&mut T> {
+        match self.slots.get_mut(key.index)? {
+            Some(slot) if key.version == slot.version => Some(&mut slot.value),
+            _ => None
+        }
+    }
+
+    pub fn remove(&mut self, key: SlotKey) -> Option<T> {
+        let slot_option = self.slots.get_mut(key.index)?;
+
+        match slot_option {
+            Some(slot) if key.version == slot.version => {
+                slot_option.take().map(|slot| slot.value)
+            },
+            _ => None
+        }
+    }
+}
+
 pub fn convert_seconds_to_frames(seconds: f32) -> u32 {
     let frames = seconds * 60.0;
     frames.ceil() as u32

@@ -1,24 +1,85 @@
 use glam::{Vec2, Vec3};
 use wgpu::vertex_attr_array;
 
-use crate::{core::render_engine::{RenderEngine, buffer::VecBuffer, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, include_str_from_project_path};
+use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap}}, include_str_from_project_path};
 
-pub mod containers;
 pub mod font_renderer;
-pub mod widgets;
+
+pub enum Widget {
+    Container,
+    Label,
+}
+
+pub struct GuiContext {
+    pub nodes: SlotMap<GuiNode>
+}
+
+pub struct GuiTree {
+    root: SlotKey,
+    order_cache: Vec<SlotKey>,
+    order_dirty: bool
+}
+
+impl GuiTree {
+    pub fn new(root: SlotKey) -> Self {
+        Self {
+            root,
+            order_cache: Vec::new(),
+            order_dirty: true
+        }
+    }
+
+    //Iterative depth-first search to create the order cache
+    fn update_order_cache(&mut self, gui_context: &GuiContext) {
+        self.order_cache.clear();
+
+        let mut stack = vec![self.root];
+        while let Some(key) = stack.pop() {
+            if let Some(node) = gui_context.nodes.get(key) {
+                self.order_cache.push(key);
+
+                //Push children in reverse order to the first child is popped next
+                for &child in node.children.iter().rev() {
+                    stack.push(child);
+                }
+            }
+        }
+
+        self.order_dirty = false;
+    }
+}
+
+pub struct GuiNode {
+    pub parent: Option<SlotKey>,
+    pub children: Vec<SlotKey>,
+    pub layout_attributes: GuiLayoutAttributes,
+    pub style_attributes: GuiStyleAttributes,
+    pub widget_type: Widget
+}
 
 pub struct GuiManager {
-    gui_list: Vec<Box<dyn GuiElement>>,
+    pub gui_context: GuiContext,
+    gui_list: Vec<GuiTree>,
 }
 
 impl GuiManager {
     pub fn new() -> Self {
         Self {
+            gui_context: GuiContext { nodes: SlotMap::new() },
             gui_list: Vec::new()
         }
     }
 
-    pub fn add_gui(&mut self, gui: Box<dyn GuiElement>) {
+    pub fn update(&mut self) {
+        for gui_tree in &mut self.gui_list {
+            // Update the order cache if it is dirty
+            if gui_tree.order_dirty {
+                gui_tree.update_order_cache(&self.gui_context);
+            }
+        }
+    }
+
+    pub fn add_gui(&mut self, gui: GuiTree) {
         self.gui_list.push(gui);
     }
 
@@ -28,8 +89,16 @@ impl GuiManager {
     }
  }
 
+ #[derive(Copy, Clone, Default)]
+ struct GuiRect {
+    final_position: Vec2,
+    final_size: Vec2,
+    desired_size: Vec2
+ }
+
 pub struct GuiRenderer {
     gui_pipeline: wgpu::RenderPipeline,
+    gui_rects: SecondaryMap<GuiRect>,
     gui_element_instance_list: VecBuffer<GuiElementInstance>
 }
 
@@ -42,18 +111,204 @@ impl GuiRenderer {
     ) -> Self {
         Self {
             gui_pipeline: create_gui_pipeline(device, config, texture_bind_group_layout, aspect_ratio_bind_group_layout),
+            gui_rects: SecondaryMap::new(),
             gui_element_instance_list: VecBuffer::new(device, "Gui Instances", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST)
         }
     }
 
     pub fn prepare_gui_render_instances(&mut self, manager: &GuiManager, render_engine: &RenderEngine) {
         self.gui_element_instance_list.clear();
-        for gui_element in &manager.gui_list {
-            // At the highest level the "parent" is the window itself. I.e. x and y of 0.0 with the logical width and height
-            let mut gui_render_instance = gui_element.generate_gui_element_instance(0.0, 0.0, render_engine.window_logical_width, render_engine.window_logical_height, render_engine);
-            self.gui_element_instance_list.append(&mut gui_render_instance);
+        for gui_tree in &manager.gui_list {
+            self.compute_layout(gui_tree ,&manager.gui_context, render_engine.window_logical_width, render_engine.window_logical_height);
+            let mut gui_element_instances = self.generate_gui_render_instances_from_gui_tree(gui_tree, &manager.gui_context, render_engine);
+            self.gui_element_instance_list.append(&mut gui_element_instances);
         }
         self.gui_element_instance_list.update_buffer_data(&render_engine.device, &render_engine.queue);
+    }
+
+    fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &GuiContext, viewport_width: f32, viewport_height: f32) {
+        // Bottom-Up Pass (Measure Widgets from Leaves -> Root)
+        // Order cache is a depth-first search so the reverse order visits all children before its parent
+        for &key in gui_tree.order_cache.iter().rev() {
+            self.measure_pass(key, gui_context);
+        }
+
+        // Top-Down Pass (Arrange and Position from Root -> Leaves)
+        for &key in &gui_tree.order_cache {
+            if let Some(node) = gui_context.nodes.get(key) {
+                if let GuiPositionMode::Anchored { 
+                    anchor_left, 
+                    anchor_top, 
+                    anchor_right, 
+                    anchor_bottom, 
+                    anchor_offset_left, 
+                    anchor_offset_top, 
+                    anchor_offset_right, 
+                    anchor_offset_bottom 
+                } = node.layout_attributes.position_mode {
+
+                    // Use the viewport if there is not a parent for the position and size (i.e. node is the root)
+                    let (parent_position, parent_size) = match node.parent {
+                        Some(parent_key) => match self.gui_rects.get(parent_key) {
+                            Some(parent_node) => (parent_node.final_position, parent_node.final_size),
+                            None => (Vec2::default(), Vec2::default()),
+                        },
+                        None => (Vec2::new(0.0, 0.0), Vec2::new(viewport_width, viewport_height)),
+                    };
+
+                    // Calculate the final position and final size of the anchored node
+                    self.arrange_anchored(key, parent_position, parent_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
+                }
+
+                // The final position and size of this node are already calculated from a previous pass or through the anchored method
+                self.arrange_pass(key, node, gui_context);
+            }
+        }
+    }
+
+    pub fn measure_pass(&mut self, key: SlotKey, gui_context: &GuiContext) {
+        if let Some(node) = gui_context.nodes.get(key) {
+            let desired_size = match node.widget_type {
+                Widget::Container => self.aggregate_children(node, gui_context).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
+                Widget::Label => todo!(),
+            };
+
+            self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size });
+        }
+    }
+
+    fn aggregate_children(&self, node: &GuiNode, gui_context: &GuiContext) -> Vec2 {
+        let mut desired_size = Vec2::new(0.0, 0.0);
+
+        for &key in &node.children {
+            if let Some(child_node) = gui_context.nodes.get(key) {
+                if let Some(child_rect) = self.gui_rects.get(key) {
+                    // Ignored any anchored nodes when calculating total desired size of the parent
+                    if matches!(child_node.layout_attributes.position_mode, GuiPositionMode::Flow{..}) {
+                        desired_size += child_rect.desired_size;
+                    }
+                }
+            }
+        }
+
+        desired_size
+    }
+
+    fn arrange_pass(&mut self, key: SlotKey, node: &GuiNode, gui_context: &GuiContext) {
+        let final_rect = if let Some(rect) = self.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
+        // If the node has no child layout it will not arrange the child node
+        if let Some(child_layout) = node.layout_attributes.child_layout {
+            match child_layout {
+                ChildLayout::Stack { flex_direction, gap } => {
+                    let (flex_index, other_index) = match flex_direction {
+                        FlexDirection::Horizontal => (0,1),
+                        FlexDirection::Vertical => (1,0),
+                    };
+
+                    let mut total_desired_extent = 0.0;
+                    let mut total_grow = 0.0;
+                    let mut total_flow_widgets = 0;
+
+                    for &child_key in &node.children {
+                        if let Some(child_node) = gui_context.nodes.get(child_key) {
+                            if let Some(child_rect) = self.gui_rects.get(child_key) {
+                                if let GuiPositionMode::Flow { grow, .. } = child_node.layout_attributes.position_mode {
+                                    total_desired_extent += child_rect.desired_size[flex_index];
+                                    total_grow += grow.max(0.0);
+                                    total_flow_widgets += 1;
+                                }
+                            }
+                        }
+                    }
+
+                    if total_flow_widgets > 1 {
+                        total_desired_extent += gap * (total_flow_widgets - 1) as f32;
+                    }
+
+                    let extra_extent = (final_rect.final_size[flex_index] - total_desired_extent).max(0.0);
+                    let mut cursor_position_coordinate = final_rect.final_position[flex_index];
+
+                    for &child_key in &node.children {
+                        if let Some(child_node) = gui_context.nodes.get(child_key) {
+                            if let Some(child_rect) = self.gui_rects.get_mut(child_key) {
+                                if let GuiPositionMode::Flow { grow, align_self, padding, margin } = child_node.layout_attributes.position_mode {
+                                    let grow_share = if total_grow > 0.0 && grow > 0.0 {
+                                        extra_extent * (grow / total_grow)
+                                    }
+                                    else {
+                                        0.0
+                                    };
+
+                                    let target_extent = child_rect.desired_size[flex_index] + grow_share;
+                                    let secondary_extent = final_rect.final_size[other_index];
+                                    
+                                    child_rect.final_position[flex_index] = cursor_position_coordinate;
+                                    child_rect.final_position[other_index] = final_rect.final_position[other_index];
+                                    child_rect.final_size[flex_index] = target_extent;
+                                    child_rect.final_size[other_index] = secondary_extent;
+
+                                    cursor_position_coordinate += target_extent + gap;
+                                }
+                            }
+                        }
+                    }
+                },
+                ChildLayout::Grid {  } => todo!(),
+            }
+        }
+    }
+
+    fn arrange_anchored(
+        &mut self,
+        key: SlotKey,
+        min_size: Vec2,
+        max_size: Vec2, 
+        anchor_left: f32,
+        anchor_top: f32,
+        anchor_right: f32,
+        anchor_bottom: f32,
+        anchor_offset_left: f32,
+        anchor_offset_top: f32,
+        anchor_offset_right: f32,
+        anchor_offset_bottom: f32,
+        parent_position: Vec2,
+        parent_size: Vec2
+    ) {
+        let left_anchor = parent_position.x + (parent_size.x * anchor_left);
+        let right_anchor = parent_position.x + (parent_size.x * anchor_right);
+        let top_anchor = parent_position.y + (parent_size.y * anchor_top);
+        let bottom_anchor = parent_position.y + (parent_size.y * anchor_bottom);
+
+        let left_position = left_anchor + anchor_offset_left;
+        let right_position = right_anchor + anchor_offset_right;
+        let top_position = top_anchor + anchor_offset_top;
+        let bottom_position = bottom_anchor + anchor_offset_bottom;
+
+        let width =  (right_position - left_position).clamp(min_size.x, max_size.x);
+        let height = (bottom_position - top_position).clamp(min_size.y, max_size.y);
+
+        if let Some(rect) = self.gui_rects.get_mut(key) {
+            rect.final_position = Vec2::new(left_position, top_position);
+            rect.final_size = Vec2::new(width, height);
+        }
+    }
+
+    fn generate_gui_render_instances_from_gui_tree(&self, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) -> Vec<GuiElementInstance> {
+        let mut gui_instance_list = Vec::new();
+        
+        for &key in &gui_tree.order_cache {
+            if let Some(node) = gui_context.nodes.get(key) {
+                if let Some(final_rect) = self.gui_rects.get(key) {
+                    gui_instance_list.push(GuiElementInstance {
+                        position: render_engine.convert_coordinates_to_view_space(final_rect.final_position),
+                        size: render_engine.convert_extents_to_view_space(final_rect.final_size),
+                        color: node.style_attributes.color
+                    });
+                }
+            }
+        }
+
+        gui_instance_list
     }
 
     pub fn render(&self, render_pass: &mut wgpu::RenderPass, texture_atlas_bind_group: &wgpu::BindGroup, aspect_ratio_bind_group: &wgpu::BindGroup) {
@@ -64,6 +319,11 @@ impl GuiRenderer {
         // There are 6 indices that need to be drawn
         render_pass.draw(0..6, 0..self.gui_element_instance_list.len() as u32);
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct GuiStyleAttributes {
+    pub color: Vec3
 }
 
 #[derive(Clone, Copy)]
@@ -85,18 +345,35 @@ pub struct GuiEdges {
 #[derive(Clone, Copy)]
 pub struct GuiLayoutAttributes {
     pub position_mode: GuiPositionMode,
+    pub child_layout: Option<ChildLayout>,
     pub min_size: Vec2,
     pub max_size: Vec2
 }
 
 #[derive(Clone, Copy)]
-pub enum GuiPositionMode {
-    Flow {
-        grow: f32,
-        align_self: GuiAlign,
-        padding: GuiEdges,
-        margin: GuiEdges
+pub enum FlexDirection {
+    Horizontal,
+    Vertical
+}
+
+#[derive(Clone, Copy)]
+pub enum ChildLayout {
+    Stack {
+        flex_direction: FlexDirection, // Horizontal or Vertical
+        gap: f32, // Spacing between items
+        //TODO Future Features
+        //cross_gap: f32 spacing between wrapped lines (only applicable if wrap is true)  
+        //align: GuiAlign alignment with respect to the other axis
+        //justify: ? The main axis justification (Start, Center, End, SpaceBetween)
+        //wrap: bool Multi-line flow
     },
+    Grid {
+        //TODO
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum GuiPositionMode {
     Anchored {
         anchor_left: f32,
         anchor_top: f32,
@@ -106,40 +383,13 @@ pub enum GuiPositionMode {
         anchor_offset_top: f32,
         anchor_offset_right: f32,
         anchor_offset_bottom: f32
-    }
-}
-
-impl GuiLayoutAttributes {
-    fn calculate_position_and_size(&self, parent_position: Vec2, parent_size: Vec2) -> (Vec2, Vec2) {
-
-        match self.position_mode  {
-            GuiPositionMode::Flow {grow, align_self, padding, margin} => {
-                (parent_position, parent_size)
-            },
-            GuiPositionMode::Anchored { anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom } => {
-                let left_anchor = parent_position.x + (parent_size.x * anchor_left);
-                let right_anchor = parent_position.x + (parent_size.x * anchor_right);
-                let top_anchor = parent_position.y + (parent_size.y * anchor_top);
-                let bottom_anchor = parent_position.y + (parent_size.y * anchor_bottom);
-
-                let left_position = left_anchor + anchor_offset_left;
-                let right_position = right_anchor + anchor_offset_right;
-                let top_position = top_anchor + anchor_offset_top;
-                let bottom_position = bottom_anchor + anchor_offset_bottom;
-
-                let width =  (right_position - left_position).clamp(self.min_size.x, self.max_size.x);
-                let height = (bottom_position - top_position).clamp(self.min_size.y, self.max_size.y);
-
-                (Vec2::new(left_position, top_position), Vec2::new(width, height))
-            }
-        }
-    }
-}
-
-pub trait GuiElement {
-    fn get_children(&self) -> &[Box<dyn GuiElement>];
-
-    fn generate_gui_element_instance(&self, parent_left: f32, parent_top: f32, parent_width: f32, parent_height: f32, render_engine: &RenderEngine) -> Vec<GuiElementInstance>;
+    },
+    Flow {
+        grow: f32,
+        align_self: GuiAlign,
+        padding: GuiEdges,
+        margin: GuiEdges
+    },
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
