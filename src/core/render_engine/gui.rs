@@ -295,7 +295,7 @@ impl GuiRenderer {
                         };
 
                         // Calculate the final position and final size of the anchored node
-                        self.arrange_anchored(key, parent_position, parent_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
+                        self.arrange_anchored(key, node.layout_attributes.min_size, node.layout_attributes.max_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
                     }
 
                     // The final position and size of this node are already calculated from a previous pass or through the anchored method
@@ -317,7 +317,13 @@ impl GuiRenderer {
                 Widget::Label => todo!(),
                 };
 
-                self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size });
+                let margin_adjusted_desired_size = if let GuiPositionMode::Flow { margin, .. } = node.layout_attributes.position_mode {
+                    desired_size + margin.size_adjustment()
+                } else {
+                    desired_size
+                };
+
+                self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size: margin_adjusted_desired_size });
             }
         }
     }
@@ -329,7 +335,7 @@ impl GuiRenderer {
             if let Some(child_node) = gui_context.nodes.get(key) {
                 if let Some(child_rect) = self.gui_rects.get(key) {
                     // Ignored any anchored nodes when calculating total desired size of the parent
-                    if matches!(child_node.layout_attributes.position_mode, GuiPositionMode::Flow{..}) {
+                    if let GuiPositionMode::Flow{..} = child_node.layout_attributes.position_mode {
                         desired_size += child_rect.desired_size;
                     }
                 }
@@ -341,6 +347,8 @@ impl GuiRenderer {
 
     fn arrange_pass(&mut self, key: SlotKey, node: &GuiNode, gui_context: &GuiContext) {
         let final_rect = if let Some(rect) = self.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
+        let padding_adjusted_final_rect_position = final_rect.final_position + node.layout_attributes.padding.position_adjustment();
+        let padding_adjusted_final_rect_size = final_rect.final_size - node.layout_attributes.padding.size_adjustment(); 
         // If the node has no child layout it will not arrange the child node
         if let Some(child_layout) = node.layout_attributes.child_layout {
             match child_layout {
@@ -370,13 +378,13 @@ impl GuiRenderer {
                         total_desired_extent += gap * (total_flow_widgets - 1) as f32;
                     }
 
-                    let extra_extent = (final_rect.final_size[flex_index] - total_desired_extent).max(0.0);
-                    let mut cursor_position_coordinate = final_rect.final_position[flex_index];
+                    let extra_extent = (padding_adjusted_final_rect_size[flex_index] - total_desired_extent).max(0.0);
+                    let mut cursor_position_coordinate = padding_adjusted_final_rect_position[flex_index];
 
                     for &child_key in &node.children {
                         if let Some(child_node) = gui_context.nodes.get(child_key) {
                             if let Some(child_rect) = self.gui_rects.get_mut(child_key) {
-                                if let GuiPositionMode::Flow { grow, align_self, padding, margin } = child_node.layout_attributes.position_mode {
+                                if let GuiPositionMode::Flow { grow, align_self, margin } = child_node.layout_attributes.position_mode {
                                     let grow_share = if total_grow > 0.0 && grow > 0.0 {
                                         extra_extent * (grow / total_grow)
                                     }
@@ -384,15 +392,18 @@ impl GuiRenderer {
                                         0.0
                                     };
 
-                                    let target_extent = child_rect.desired_size[flex_index] + grow_share;
-                                    let secondary_extent = final_rect.final_size[other_index];
-                                    
-                                    child_rect.final_position[flex_index] = cursor_position_coordinate;
-                                    child_rect.final_position[other_index] = final_rect.final_position[other_index];
-                                    child_rect.final_size[flex_index] = target_extent;
-                                    child_rect.final_size[other_index] = secondary_extent;
+                                    let margin_size_adjust = margin.size_adjustment();
+                                    let margin_position_adjust = margin.position_adjustment();
 
-                                    cursor_position_coordinate += target_extent + gap;
+                                    let outer_target_extent = child_rect.desired_size[flex_index] + grow_share;
+                                    let outer_secondary_extent = padding_adjusted_final_rect_size[other_index];
+
+                                    child_rect.final_position[flex_index] = cursor_position_coordinate + margin_position_adjust[flex_index];
+                                    child_rect.final_position[other_index] = padding_adjusted_final_rect_position[other_index] + margin_position_adjust[other_index];
+                                    child_rect.final_size[flex_index] = outer_target_extent - margin_size_adjust[flex_index];
+                                    child_rect.final_size[other_index] = outer_secondary_extent - margin_size_adjust[other_index];
+
+                                    cursor_position_coordinate += outer_target_extent + gap;
                                 }
                             }
                         }
@@ -497,12 +508,31 @@ pub struct GuiEdges {
     pub bottom: f32
 }
 
+impl GuiEdges {
+    fn horizontal(&self) -> f32 {
+        self.left + self.right
+    }
+
+    fn vertical(&self) -> f32 {
+        self.top + self.bottom
+    }
+
+    fn size_adjustment(&self) -> Vec2 {
+        Vec2::new(self.horizontal(), self.vertical())
+    }
+
+    fn position_adjustment(&self) -> Vec2 {
+        Vec2::new(self.left, self.top)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct GuiLayoutAttributes {
     pub position_mode: GuiPositionMode,
     pub child_layout: Option<ChildLayout>,
     pub min_size: Vec2,
-    pub max_size: Vec2
+    pub max_size: Vec2,
+    pub padding: GuiEdges
 }
 
 #[derive(Clone, Copy)]
@@ -542,7 +572,6 @@ pub enum GuiPositionMode {
     Flow {
         grow: f32,
         align_self: GuiAlign,
-        padding: GuiEdges,
         margin: GuiEdges
     },
 }

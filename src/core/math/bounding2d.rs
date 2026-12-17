@@ -1,5 +1,3 @@
-use core::f32;
-
 use bytemuck::Zeroable;
 use glam::{Mat3, Vec2, Vec3};
 
