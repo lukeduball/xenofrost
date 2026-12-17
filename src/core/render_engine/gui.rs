@@ -243,7 +243,7 @@ impl GuiRenderer {
         }
     }
 
-    pub fn prepare_gui_render_instances(&mut self, gui_trees: &mut GuiTrees, gui_context: &GuiContext, render_engine: &RenderEngine) {
+    pub fn prepare_gui_render_instances(&mut self, gui_trees: &mut GuiTrees, gui_context: &mut GuiContext, render_engine: &RenderEngine) {
         let draw_order = gui_trees.draw_order.clone();
 
         for &gui_tree_key in &draw_order {
@@ -263,7 +263,7 @@ impl GuiRenderer {
         self.gui_draw_order = draw_order;
     }
 
-    fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &GuiContext, viewport_width: f32, viewport_height: f32) {
+    fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &mut GuiContext, viewport_width: f32, viewport_height: f32) {
         // Bottom-Up Pass (Measure Widgets from Leaves -> Root)
         // Order cache is a depth-first search so the reverse order visits all children before its parent
         for &key in gui_tree.order_cache.iter().rev() {
@@ -273,44 +273,52 @@ impl GuiRenderer {
         // Top-Down Pass (Arrange and Position from Root -> Leaves)
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
-                if let GuiPositionMode::Anchored { 
-                    anchor_left, 
-                    anchor_top, 
-                    anchor_right, 
-                    anchor_bottom, 
-                    anchor_offset_left, 
-                    anchor_offset_top, 
-                    anchor_offset_right, 
-                    anchor_offset_bottom 
-                } = node.layout_attributes.position_mode {
+                if node.measure_arrange_dirty {
+                    if let GuiPositionMode::Anchored { 
+                        anchor_left, 
+                        anchor_top, 
+                        anchor_right, 
+                        anchor_bottom, 
+                        anchor_offset_left, 
+                        anchor_offset_top, 
+                        anchor_offset_right, 
+                        anchor_offset_bottom 
+                    } = node.layout_attributes.position_mode {
 
-                    // Use the viewport if there is not a parent for the position and size (i.e. node is the root)
-                    let (parent_position, parent_size) = match node.parent {
-                        Some(parent_key) => match self.gui_rects.get(parent_key) {
-                            Some(parent_node) => (parent_node.final_position, parent_node.final_size),
-                            None => (Vec2::default(), Vec2::default()),
-                        },
-                        None => (Vec2::new(0.0, 0.0), Vec2::new(viewport_width, viewport_height)),
-                    };
+                        // Use the viewport if there is not a parent for the position and size (i.e. node is the root)
+                        let (parent_position, parent_size) = match node.parent {
+                            Some(parent_key) => match self.gui_rects.get(parent_key) {
+                                Some(parent_node) => (parent_node.final_position, parent_node.final_size),
+                                None => (Vec2::default(), Vec2::default()),
+                            },
+                            None => (Vec2::new(0.0, 0.0), Vec2::new(viewport_width, viewport_height)),
+                        };
 
-                    // Calculate the final position and final size of the anchored node
-                    self.arrange_anchored(key, parent_position, parent_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
+                        // Calculate the final position and final size of the anchored node
+                        self.arrange_anchored(key, parent_position, parent_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
+                    }
+
+                    // The final position and size of this node are already calculated from a previous pass or through the anchored method
+                    self.arrange_pass(key, node, gui_context);
                 }
+            }
 
-                // The final position and size of this node are already calculated from a previous pass or through the anchored method
-                self.arrange_pass(key, node, gui_context);
+            if let Some(node) = gui_context.nodes.get_mut(key) {
+                node.measure_arrange_dirty = false;
             }
         }
     }
 
     pub fn measure_pass(&mut self, key: SlotKey, gui_context: &GuiContext) {
         if let Some(node) = gui_context.nodes.get(key) {
-            let desired_size = match node.widget_type {
+            if node.measure_arrange_dirty {
+                let desired_size = match node.widget_type {
                 Widget::Container => self.aggregate_children(node, gui_context).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
                 Widget::Label => todo!(),
-            };
+                };
 
-            self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size });
+                self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size });
+            }
         }
     }
 
