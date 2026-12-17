@@ -282,6 +282,24 @@ impl<T> SecondaryMap<T> {
             _ => None
         }
     }
+
+    pub fn retain<F>(&mut self, mut f: F)
+    where
+        F: FnMut(SlotKey, &mut T) -> bool 
+    {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(entry) = slot {
+                let key = SlotKey {
+                    index,
+                    version: entry.version
+                };
+
+                if !f(key, &mut entry.value) {
+                    *slot = None;
+                }
+            }
+        }
+    }
 }
 
 pub fn convert_seconds_to_frames(seconds: f32) -> u32 {

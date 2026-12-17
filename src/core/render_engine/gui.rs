@@ -89,6 +89,95 @@ impl GuiTree {
 
         self.order_dirty = false;
     }
+
+    pub fn mark_measure_arrange_dirty(&mut self, gui_context: &mut GuiContext, key: SlotKey) {
+        let mut current_key = Some(key);
+
+        while let Some(node_key) = current_key {
+            if let Some(node) = gui_context.nodes.get_mut(node_key) {
+                if node.measure_arrange_dirty {
+                    break;
+                } else {
+                    node.measure_arrange_dirty = true;
+                    current_key = node.parent;
+                }
+            }
+            else {
+                break;
+            }
+        }
+    }
+
+    pub fn add_child(&mut self, gui_context: &mut GuiContext, parent_key: SlotKey, child_key: SlotKey) {
+        let old_parent_key_option = if let Some(child_node) = gui_context.nodes.get_mut(child_key) {
+            let old_parent = child_node.parent;
+            child_node.parent = Some(parent_key);
+            old_parent
+        } else {
+            None
+        };
+
+        if let Some(old_parent_key) = old_parent_key_option {
+            if let Some(old_parent_node) = gui_context.nodes.get_mut(old_parent_key) {
+                old_parent_node.children.retain(|&c| c != child_key);
+                self.mark_measure_arrange_dirty(gui_context, old_parent_key);
+            }
+        }
+
+        if let Some(parent_node) = gui_context.nodes.get_mut(parent_key) {
+            parent_node.children.push(child_key);
+        }
+
+        self.render_dirty = true;
+        self.order_dirty = true;
+        self.mark_measure_arrange_dirty(gui_context, child_key);
+    }
+
+    // This function removes the child from its parent but does not delete from the SlotMap
+    pub fn detach(&mut self, gui_context: &mut GuiContext, node_key: SlotKey) {
+        if let Some(node) = gui_context.nodes.get_mut(node_key) {
+            let old_parent_option = node.parent;
+            node.parent = None;
+
+            if let Some(old_parent_key) = old_parent_option {
+                if let Some(old_parent_node) = gui_context.nodes.get_mut(old_parent_key) {
+                    old_parent_node.children.retain(|&k| k != node_key);
+
+                    // Only set these flags if there was a parent. Otherwise this node was a root and its detach did nothing to the tree
+                    self.order_dirty = true;
+                    self.render_dirty = true;
+                    self.mark_measure_arrange_dirty(gui_context, node_key);
+                }
+            }
+        }
+    }
+
+    pub fn despawn_subtree(&mut self, gui_context: &mut GuiContext, node_key: SlotKey) {
+        // Detach first to remove any parent node reference
+        self.detach(gui_context, node_key);
+
+        // Perform a depth first search that adds children to the list and then remove the node from the SlotMap
+        let mut stack = vec![self.root];
+        while let Some(key) = stack.pop() {
+            if let Some(node) = gui_context.nodes.get(key) {
+                //Push children in reverse order to the first child is popped next
+                for &child in node.children.iter().rev() {
+                    stack.push(child);
+                }
+            }
+
+            gui_context.nodes.remove(key);
+        }
+    }
+
+    pub fn set_background_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, color: Vec3) {
+        if let Some(node) = gui_context.nodes.get_mut(key) {
+            if node.style_attributes.color != color {
+                node.style_attributes.color = color;
+                self.render_dirty = true;
+            }
+        }
+    }
 }
 
 pub struct GuiNode {
@@ -96,7 +185,8 @@ pub struct GuiNode {
     pub children: Vec<SlotKey>,
     pub layout_attributes: GuiLayoutAttributes,
     pub style_attributes: GuiStyleAttributes,
-    pub widget_type: Widget
+    pub widget_type: Widget,
+    pub measure_arrange_dirty: bool
 }
 
 pub struct GuiManager {
@@ -166,6 +256,9 @@ impl GuiRenderer {
                 }
             }
         }
+
+        // Remove any entries that no longer exist in the parent GuiTree SlotMap to clean up unused GPU Buffers
+        self.gui_gpu_instance_lists.retain(|key, _| gui_trees.trees.contains_key(key));
 
         self.gui_draw_order = draw_order;
     }
