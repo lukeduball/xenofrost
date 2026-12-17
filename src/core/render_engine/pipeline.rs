@@ -279,6 +279,22 @@ impl InstanceAtlas {
     }
 }
 
+pub fn create_screen_size_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let screen_size_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Screen Size Bind Group Layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None
+            }
+        ]
+    });
+
+    screen_size_bind_group_layout
+}
+
 pub fn create_aspect_ratio_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let aspect_ratio_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Aspect Ratio Bind Group Layout"),

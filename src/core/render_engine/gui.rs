@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec4};
 use wgpu::vertex_attr_array;
 
 use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap}}, include_str_from_project_path};
@@ -170,10 +170,37 @@ impl GuiTree {
         }
     }
 
-    pub fn set_background_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, color: Vec3) {
+    pub fn set_fill_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, fill_color: Vec4) {
         if let Some(node) = gui_context.nodes.get_mut(key) {
-            if node.style_attributes.color != color {
-                node.style_attributes.color = color;
+            if node.style_attributes.fill_color != fill_color {
+                node.style_attributes.fill_color = fill_color;
+                self.render_dirty = true;
+            }
+        }
+    }
+
+    pub fn set_border_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, border_color: Vec4) {
+        if let Some(node) = gui_context.nodes.get_mut(key) {
+            if node.style_attributes.border_color != border_color {
+                node.style_attributes.border_color = border_color;
+                self.render_dirty = true;
+            }
+        }
+    }
+
+    pub fn set_corner_radii(&mut self, gui_context: &mut GuiContext, key: SlotKey, corner_radii: Vec4) {
+        if let Some(node) = gui_context.nodes.get_mut(key) {
+            if node.style_attributes.corner_radii != corner_radii {
+                node.style_attributes.corner_radii = corner_radii;
+                self.render_dirty = true;
+            }
+        }
+    }
+
+    pub fn set_border_width(&mut self, gui_context: &mut GuiContext, key: SlotKey, border_width: f32) {
+        if let Some(node) = gui_context.nodes.get_mut(key) {
+            if node.style_attributes.border_width != border_width {
+                node.style_attributes.border_width = border_width;
                 self.render_dirty = true;
             }
         }
@@ -232,11 +259,11 @@ impl GuiRenderer {
     pub fn new(
         device: &wgpu::Device, 
         config: &wgpu::SurfaceConfiguration,
+        screen_size_bind_group_layout: &wgpu::BindGroupLayout,
         texture_bind_group_layout: &wgpu::BindGroupLayout,
-        aspect_ratio_bind_group_layout: &wgpu::BindGroupLayout
     ) -> Self {
         Self {
-            gui_pipeline: create_gui_pipeline(device, config, texture_bind_group_layout, aspect_ratio_bind_group_layout),
+            gui_pipeline: create_gui_pipeline(device, config, screen_size_bind_group_layout, texture_bind_group_layout),
             gui_rects: SecondaryMap::new(),
             gui_gpu_instance_lists: SecondaryMap::new(),
             gui_draw_order: Vec::new()
@@ -480,9 +507,15 @@ impl GuiRenderer {
             if let Some(node) = gui_context.nodes.get(key) {
                 if let Some(final_rect) = self.gui_rects.get(key) {
                     gui_gpu_vec_buffer.push(GuiElementInstance {
-                        position: render_engine.convert_coordinates_to_view_space(final_rect.final_position),
-                        size: render_engine.convert_extents_to_view_space(final_rect.final_size),
-                        color: node.style_attributes.color
+                        position: final_rect.final_position,
+                        size: final_rect.final_size,
+                        uv_bounds: Vec4::default(),
+                        fill_color: node.style_attributes.fill_color,
+                        border_color: node.style_attributes.border_color,
+                        corner_radii: node.style_attributes.corner_radii,
+                        border_width: node.style_attributes.border_width,
+                        mode: 0,
+                        _padding: Default::default()
                     });
                 }
             }
@@ -491,13 +524,13 @@ impl GuiRenderer {
         gui_gpu_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
 
-    pub fn render(&self, render_pass: &mut wgpu::RenderPass, texture_atlas_bind_group: &wgpu::BindGroup, aspect_ratio_bind_group: &wgpu::BindGroup) { 
+    pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup, texture_atlas_bind_group: &wgpu::BindGroup) { 
         for &tree_key in &self.gui_draw_order {
             if let Some(gui_instance_buffer) = self.gui_gpu_instance_lists.get(tree_key) {
                 render_pass.set_pipeline(&self.gui_pipeline);
                 render_pass.set_vertex_buffer(0, gui_instance_buffer.get_buffer().slice(..));
-                render_pass.set_bind_group(0, texture_atlas_bind_group, &[]);
-                render_pass.set_bind_group(1, aspect_ratio_bind_group, &[]);
+                render_pass.set_bind_group(0, screen_size_bind_group, &[]);
+                render_pass.set_bind_group(1, texture_atlas_bind_group, &[]);
                 // There are 6 indices that need to be drawn
                 render_pass.draw(0..6, 0..gui_instance_buffer.len() as u32);
             }
@@ -507,7 +540,10 @@ impl GuiRenderer {
 
 #[derive(Clone, Copy)]
 pub struct GuiStyleAttributes {
-    pub color: Vec3
+    pub fill_color: Vec4,
+    pub border_color: Vec4,
+    pub corner_radii: Vec4,
+    pub border_width: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -603,14 +639,26 @@ pub enum GuiPositionMode {
 pub struct GuiElementInstance {
     pub position: Vec2,
     pub size: Vec2,
-    pub color: Vec3,
+    pub uv_bounds: Vec4,
+    pub fill_color: Vec4,
+    pub border_color: Vec4,
+    pub corner_radii: Vec4,
+    pub border_width: f32,
+    // 0 - Box, 1 - Image, 2 - Alpha Glyph Atlas, 3 - SDF Glyph Atlas
+    pub mode: u32,
+    pub _padding: [u32; 2]
 }
 
 impl GuiElementInstance {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 3] = vertex_attr_array![
+    const ATTRIBUTES: [wgpu::VertexAttribute; 8] = vertex_attr_array![
         0 => Float32x2,
         1 => Float32x2,
-        2 => Float32x3,
+        2 => Float32x4,
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x4,
+        6 => Float32,
+        7 => Uint32,
     ];
 
     fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -625,16 +673,16 @@ impl GuiElementInstance {
 fn create_gui_pipeline(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
+    screen_size_bind_group_layout: &wgpu::BindGroupLayout,
     texture_bind_group_layout: &wgpu::BindGroupLayout,
-    aspect_ratio_bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout_descriptor = PipelineLayoutDescriptor {
         label: "GUI Pipeline",
-        bind_group_layouts: vec![texture_bind_group_layout, aspect_ratio_bind_group_layout]
+        bind_group_layouts: vec![screen_size_bind_group_layout, texture_bind_group_layout]
     };
     let shader_module = create_shader(device, "GUI Shader", include_str_from_project_path!("/res/shaders/gui.wgsl"));
     let mut pipeline_descriptor = create_default_pipeline2d_descriptor(config, &pipeline_layout_descriptor, &shader_module);
-    pipeline_descriptor.label = "SDF Font Pipeline";
+    pipeline_descriptor.label = "Gui Pipeline";
     pipeline_descriptor.vertex = VertexState { module: &shader_module, entry_point: "vs_main", buffers: vec![GuiElementInstance::desc()] };
 
     let pipeline = create_render_pipeline_from_descriptor(device, pipeline_descriptor);
