@@ -396,12 +396,30 @@ impl GuiRenderer {
                                     let margin_position_adjust = margin.position_adjustment();
 
                                     let outer_target_extent = child_rect.desired_size[flex_index] + grow_share;
-                                    let outer_secondary_extent = padding_adjusted_final_rect_size[other_index];
+
+                                    let (inner_secondary_extent, secondary_offset) = match align_self {
+                                        GuiAlign::Start => {
+                                            let extent = child_rect.desired_size[other_index] - margin_size_adjust[other_index];
+                                            (extent, margin_position_adjust[other_index])
+                                        },
+                                        GuiAlign::Center => {
+                                            let extent = child_rect.desired_size[other_index] - margin_size_adjust[other_index];
+                                            (extent, (padding_adjusted_final_rect_size[other_index] - extent) * 0.5)
+                                        },
+                                        GuiAlign::End => {
+                                            let extent = child_rect.desired_size[other_index] - margin_size_adjust[other_index];
+                                            (extent, (padding_adjusted_final_rect_size[other_index] - extent - margin.bottom_and_right_margins()[other_index]))
+                                        },
+                                        GuiAlign::Stretch => {
+                                            let extent = padding_adjusted_final_rect_size[other_index] - margin_size_adjust[other_index].clamp(child_node.layout_attributes.min_size[other_index], child_node.layout_attributes.max_size[other_index]);
+                                            (extent, margin_position_adjust[other_index])
+                                        },
+                                    };
 
                                     child_rect.final_position[flex_index] = cursor_position_coordinate + margin_position_adjust[flex_index];
-                                    child_rect.final_position[other_index] = padding_adjusted_final_rect_position[other_index] + margin_position_adjust[other_index];
+                                    child_rect.final_position[other_index] = padding_adjusted_final_rect_position[other_index] + secondary_offset;
                                     child_rect.final_size[flex_index] = outer_target_extent - margin_size_adjust[flex_index];
-                                    child_rect.final_size[other_index] = outer_secondary_extent - margin_size_adjust[other_index];
+                                    child_rect.final_size[other_index] = inner_secondary_extent;
 
                                     cursor_position_coordinate += outer_target_extent + gap;
                                 }
@@ -523,6 +541,10 @@ impl GuiEdges {
 
     fn position_adjustment(&self) -> Vec2 {
         Vec2::new(self.left, self.top)
+    }
+
+    fn bottom_and_right_margins(&self) -> Vec2 {
+        Vec2::new(self.bottom, self.right)
     }
 }
 
