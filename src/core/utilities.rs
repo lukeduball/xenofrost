@@ -12,7 +12,7 @@ macro_rules! include_bytes_from_project_path {
     };
 }
 
-use std::{cell::RefCell, ops::{Deref, DerefMut, Index}, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ops::{Deref, DerefMut, Index}, rc::Rc};
 
 pub(crate) use include_str_from_project_path;
 
@@ -301,6 +301,74 @@ impl<T> SecondaryMap<T> {
         }
     }
 }
+
+pub struct SparseSecondaryMap<T> {
+    sparse_lookup_map: HashMap<usize, SecondarySlot<T>>,
+}
+
+impl<T> SparseSecondaryMap<T> {
+    pub fn new() -> Self {
+        Self {
+            sparse_lookup_map: HashMap::new()
+        }
+    }
+
+    pub fn insert(&mut self, key: SlotKey, value: T) -> Option<T> {
+        match self.sparse_lookup_map.entry(key.index) {
+            std::collections::hash_map::Entry::Vacant(vacant_entry) => {
+                vacant_entry.insert(SecondarySlot {
+                    value,
+                    version: key.version
+                });
+                None
+            },
+            std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
+                let slot = occupied_entry.get_mut();
+                if slot.version == key.version {
+                    Some(std::mem::replace(&mut slot.value, value))
+                }
+                else if slot.version < key.version {
+                    *slot = SecondarySlot {
+                        value,
+                        version: key.version
+                    };
+                    None
+                }
+                else {
+                    None
+                }
+            },
+        }
+    }
+
+    pub fn get(&self, key: SlotKey) -> Option<&T> {
+        self.sparse_lookup_map.get(&key.index).filter(|slot| slot.version == key.version).map(|slot| &slot.value)
+    }
+
+    pub fn get_mut(&mut self, key: SlotKey) -> Option<&mut T> {
+        self.sparse_lookup_map.get_mut(&key.index).filter(|slot| slot.version == key.version).map(|slot| &mut slot.value)
+    }
+
+    pub fn remove(&mut self, key: SlotKey) -> Option<T> {
+        match self.sparse_lookup_map.entry(key.index) {
+            std::collections::hash_map::Entry::Occupied(occupied_entry) if occupied_entry.get().version == key.version => {
+                Some(occupied_entry.remove().value)
+            },
+            _ => None
+        }
+    }
+
+    pub fn retain(&mut self, mut f: impl FnMut(SlotKey, &mut T) -> bool) {
+        self.sparse_lookup_map.retain(|&index, slot| {
+            let key = SlotKey {
+                index,
+                version: slot.version
+            };
+            f(key, &mut slot.value)
+        });
+    }
+}
+
 
 pub fn convert_seconds_to_frames(seconds: f32) -> u32 {
     let frames = seconds * 60.0;

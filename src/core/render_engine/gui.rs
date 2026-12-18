@@ -1,17 +1,71 @@
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec4};
 use wgpu::vertex_attr_array;
 
-use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap}}, include_str_from_project_path};
+use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::FontSpecification, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap, SparseSecondaryMap}}, include_str_from_project_path};
 
 pub mod font_renderer;
 
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Start,
+    Center,
+    End
+}
+
+
+#[derive(Clone)]
+pub struct LabelProperties {
+    pub text: String,
+    pub font_id: u32,
+    pub font_size: f32,
+    pub align_x: TextAlign,
+    pub align_y: TextAlign,
+}
+
 pub enum Widget {
     Container,
-    Label,
+    Label(LabelProperties),
+}
+
+pub struct ShapedGlyph {
+    pub offset: Vec2,
+    pub size: Vec2,
+    pub uv_bounds: Vec4
+}
+
+#[derive(Default)]
+pub struct TextCache {
+    pub shaped_glyphs: Vec<ShapedGlyph>,
+    pub text_bounds: Vec2
+}
+
+pub struct GuiContextSecondaryMaps {
+    pub text_cache: SparseSecondaryMap<TextCache>
+}
+
+impl GuiContextSecondaryMaps {
+    fn new() -> Self {
+        Self {
+            text_cache: SparseSecondaryMap::new()
+        }
+    }
 }
 
 pub struct GuiContext {
-    pub nodes: SlotMap<GuiNode>
+    pub nodes: SlotMap<GuiNode>,
+    pub secondary_maps: GuiContextSecondaryMaps,
+    pub font_metrics: Vec<FontSpecification>
+}
+
+impl GuiContext {
+    fn new() -> Self {
+        Self {
+            nodes: SlotMap::new(),
+            secondary_maps: GuiContextSecondaryMaps::new(),
+            font_metrics: Vec::new()
+        }
+    }
 }
 
 pub struct GuiTrees {
@@ -224,7 +278,7 @@ pub struct GuiManager {
 impl GuiManager {
     pub fn new() -> Self {
         Self {
-            gui_context: GuiContext { nodes: SlotMap::new() },
+            gui_context: GuiContext::new(),
             gui_trees: GuiTrees::new()
         }
     }
@@ -252,7 +306,8 @@ pub struct GuiRenderer {
     gui_pipeline: wgpu::RenderPipeline,
     gui_rects: SecondaryMap<GuiRect>,
     gui_gpu_instance_lists: SecondaryMap<VecBuffer<GuiElementInstance>>,
-    gui_draw_order: Vec<SlotKey>
+    gui_draw_order: Vec<SlotKey>,
+    pub font_atlas_bind_groups: Vec<wgpu::BindGroup>,
 }
 
 impl GuiRenderer {
@@ -266,7 +321,8 @@ impl GuiRenderer {
             gui_pipeline: create_gui_pipeline(device, config, screen_size_bind_group_layout, texture_bind_group_layout),
             gui_rects: SecondaryMap::new(),
             gui_gpu_instance_lists: SecondaryMap::new(),
-            gui_draw_order: Vec::new()
+            gui_draw_order: Vec::new(),
+            font_atlas_bind_groups: Vec::new()
         }
     }
 
@@ -294,7 +350,7 @@ impl GuiRenderer {
         // Bottom-Up Pass (Measure Widgets from Leaves -> Root)
         // Order cache is a depth-first search so the reverse order visits all children before its parent
         for &key in gui_tree.order_cache.iter().rev() {
-            self.measure_pass(key, gui_context);
+            self.measure_pass(key, &gui_context.nodes, &mut gui_context.secondary_maps, &gui_context.font_metrics);
         }
 
         // Top-Down Pass (Arrange and Position from Root -> Leaves)
@@ -326,7 +382,7 @@ impl GuiRenderer {
                     }
 
                     // The final position and size of this node are already calculated from a previous pass or through the anchored method
-                    self.arrange_pass(key, node, gui_context);
+                    self.arrange_pass(key, node, &gui_context.nodes);
                 }
             }
 
@@ -336,12 +392,49 @@ impl GuiRenderer {
         }
     }
 
-    pub fn measure_pass(&mut self, key: SlotKey, gui_context: &GuiContext) {
-        if let Some(node) = gui_context.nodes.get(key) {
+    pub fn measure_pass(&mut self, key: SlotKey, nodes: &SlotMap<GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>) {
+        if let Some(node) = nodes.get(key) {
             if node.measure_arrange_dirty {
                 let desired_size = match node.widget_type {
-                Widget::Container => self.aggregate_children(node, gui_context).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
-                Widget::Label => todo!(),
+                    Widget::Container => self.aggregate_children(node, nodes).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
+                    Widget::Label(ref label_props) => {
+                        let text_cache = if let Some(text_cache) = secondary_maps.text_cache.get_mut(key) {
+                            text_cache.text_bounds = Vec2::splat(0.0);
+                            text_cache.shaped_glyphs.clear();
+                            text_cache
+                        } else {
+                            secondary_maps.text_cache.insert(key, TextCache::default());
+                            secondary_maps.text_cache.get_mut(key).unwrap()
+                        };
+
+                        let font_spec = &font_metrics[label_props.font_id as usize];
+                        let mut total_height: f32 = 0.0;
+                        let mut cursor_position = 0.0;
+                        for character in label_props.text.chars() {
+                            let char_spec = if let Some(char_spec) = font_spec.glyphs.get(&character) {
+                                char_spec
+                            } else {
+                                font_spec.glyphs.get(&'*').unwrap()
+                            };
+                            if let Some(size) = char_spec.size {
+                                let mut position = char_spec.position * label_props.font_size;
+                                position.x += cursor_position;
+
+                                text_cache.shaped_glyphs.push(ShapedGlyph {
+                                    offset: position,
+                                    size: size * label_props.font_size,
+                                    uv_bounds: char_spec.uv_bounds,
+                                });
+
+                                total_height = total_height.max(size.y);
+                            }
+
+                            cursor_position += char_spec.advance * label_props.font_size;
+                        }
+
+                        text_cache.text_bounds = Vec2::new(cursor_position, total_height);
+                        text_cache.text_bounds
+                    },
                 };
 
                 let margin_adjusted_desired_size = if let GuiPositionMode::Flow { margin, .. } = node.layout_attributes.position_mode {
@@ -355,11 +448,11 @@ impl GuiRenderer {
         }
     }
 
-    fn aggregate_children(&self, node: &GuiNode, gui_context: &GuiContext) -> Vec2 {
+    fn aggregate_children(&self, node: &GuiNode, nodes: &SlotMap<GuiNode>) -> Vec2 {
         let mut desired_size = Vec2::new(0.0, 0.0);
 
         for &key in &node.children {
-            if let Some(child_node) = gui_context.nodes.get(key) {
+            if let Some(child_node) = nodes.get(key) {
                 if let Some(child_rect) = self.gui_rects.get(key) {
                     // Ignored any anchored nodes when calculating total desired size of the parent
                     if let GuiPositionMode::Flow{..} = child_node.layout_attributes.position_mode {
@@ -372,7 +465,7 @@ impl GuiRenderer {
         desired_size
     }
 
-    fn arrange_pass(&mut self, key: SlotKey, node: &GuiNode, gui_context: &GuiContext) {
+    fn arrange_pass(&mut self, key: SlotKey, node: &GuiNode, nodes: &SlotMap<GuiNode>) {
         let final_rect = if let Some(rect) = self.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
         let padding_adjusted_final_rect_position = final_rect.final_position + node.layout_attributes.padding.position_adjustment();
         let padding_adjusted_final_rect_size = final_rect.final_size - node.layout_attributes.padding.size_adjustment(); 
@@ -390,7 +483,7 @@ impl GuiRenderer {
                     let mut total_flow_widgets = 0;
 
                     for &child_key in &node.children {
-                        if let Some(child_node) = gui_context.nodes.get(child_key) {
+                        if let Some(child_node) = nodes.get(child_key) {
                             if let Some(child_rect) = self.gui_rects.get(child_key) {
                                 if let GuiPositionMode::Flow { grow, .. } = child_node.layout_attributes.position_mode {
                                     total_desired_extent += child_rect.desired_size[flex_index];
@@ -409,7 +502,7 @@ impl GuiRenderer {
                     let mut cursor_position_coordinate = padding_adjusted_final_rect_position[flex_index];
 
                     for &child_key in &node.children {
-                        if let Some(child_node) = gui_context.nodes.get(child_key) {
+                        if let Some(child_node) = nodes.get(child_key) {
                             if let Some(child_rect) = self.gui_rects.get_mut(child_key) {
                                 if let GuiPositionMode::Flow { grow, align_self, margin } = child_node.layout_attributes.position_mode {
                                     let grow_share = if total_grow > 0.0 && grow > 0.0 {
@@ -506,17 +599,38 @@ impl GuiRenderer {
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
                 if let Some(final_rect) = self.gui_rects.get(key) {
-                    gui_gpu_vec_buffer.push(GuiElementInstance {
-                        position: final_rect.final_position,
-                        size: final_rect.final_size,
-                        uv_bounds: Vec4::default(),
-                        fill_color: node.style_attributes.fill_color,
-                        border_color: node.style_attributes.border_color,
-                        corner_radii: node.style_attributes.corner_radii,
-                        border_width: node.style_attributes.border_width,
-                        mode: 0,
-                        _padding: Default::default()
-                    });
+                    match node.widget_type {
+                        Widget::Label(_) => {
+                            if let Some(text_cache) = gui_context.secondary_maps.text_cache.get(key) {
+                                for glyph in &text_cache.shaped_glyphs {
+                                    gui_gpu_vec_buffer.push(GuiElementInstance { 
+                                        position: final_rect.final_position + glyph.offset, 
+                                        size: glyph.size, 
+                                        uv_bounds: glyph.uv_bounds, 
+                                        fill_color: node.style_attributes.fill_color,
+                                        border_color: node.style_attributes.border_color,
+                                        corner_radii: node.style_attributes.corner_radii,
+                                        border_width: node.style_attributes.border_width, 
+                                        mode: 3, 
+                                        _padding: Default::default() 
+                                    });
+                                }
+                            }
+                        },
+                        _ => {
+                            gui_gpu_vec_buffer.push(GuiElementInstance {
+                                position: final_rect.final_position,
+                                size: final_rect.final_size,
+                                uv_bounds: Vec4::default(),
+                                fill_color: node.style_attributes.fill_color,
+                                border_color: node.style_attributes.border_color,
+                                corner_radii: node.style_attributes.corner_radii,
+                                border_width: node.style_attributes.border_width,
+                                mode: 0,
+                                _padding: Default::default()
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -524,13 +638,13 @@ impl GuiRenderer {
         gui_gpu_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
 
-    pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup, texture_atlas_bind_group: &wgpu::BindGroup) { 
+    pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup) { 
         for &tree_key in &self.gui_draw_order {
             if let Some(gui_instance_buffer) = self.gui_gpu_instance_lists.get(tree_key) {
                 render_pass.set_pipeline(&self.gui_pipeline);
                 render_pass.set_vertex_buffer(0, gui_instance_buffer.get_buffer().slice(..));
                 render_pass.set_bind_group(0, screen_size_bind_group, &[]);
-                render_pass.set_bind_group(1, texture_atlas_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.font_atlas_bind_groups[0], &[]);
                 // There are 6 indices that need to be drawn
                 render_pass.draw(0..6, 0..gui_instance_buffer.len() as u32);
             }
