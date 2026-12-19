@@ -1,9 +1,14 @@
 use glam::{Vec2, Vec4};
 use wgpu::{vertex_attr_array};
 
-use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap, SparseSecondaryMap}}, include_str_from_project_path};
+use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
 
 pub mod font_renderer;
+
+define_slot_key!{
+    pub struct GuiTreeId;
+    pub struct GuiNodeId;
+}
 
 #[derive(Copy, Clone, Default, PartialEq, Eq)]
 pub enum TextAlign {
@@ -41,7 +46,7 @@ pub struct TextCache {
 }
 
 pub struct GuiContextSecondaryMaps {
-    pub text_cache: SparseSecondaryMap<TextCache>
+    pub text_cache: SparseSecondaryMap<GuiNodeId, TextCache>
 }
 
 impl GuiContextSecondaryMaps {
@@ -53,7 +58,7 @@ impl GuiContextSecondaryMaps {
 }
 
 pub struct GuiContext {
-    pub nodes: SlotMap<GuiNode>,
+    pub nodes: SlotMap<GuiNodeId, GuiNode>,
     pub secondary_maps: GuiContextSecondaryMaps,
     pub font_metrics: Vec<FontSpecification>
 }
@@ -69,8 +74,8 @@ impl GuiContext {
 }
 
 pub struct GuiTrees {
-    trees: SlotMap<GuiTree>,
-    draw_order: Vec<SlotKey>
+    trees: SlotMap<GuiTreeId, GuiTree>,
+    draw_order: Vec<GuiTreeId>
 }
 
 impl GuiTrees {
@@ -81,26 +86,26 @@ impl GuiTrees {
         }
     }
 
-    pub fn create_tree(&mut self, root_key: SlotKey) -> SlotKey {
+    pub fn create_tree(&mut self, root_key: GuiNodeId) -> GuiTreeId {
         let id = self.trees.insert(GuiTree::new(root_key));
         self.draw_order.push(id);
         id
     }
 
-    pub fn remove_tree(&mut self, tree_key: SlotKey) -> Option<GuiTree> {
+    pub fn remove_tree(&mut self, tree_key: GuiTreeId) -> Option<GuiTree> {
         self.draw_order.retain(|&t| t != tree_key);
         self.trees.remove(tree_key)
     }
 
-    pub fn get_tree(&self, tree_key: SlotKey) -> Option<&GuiTree> {
+    pub fn get_tree(&self, tree_key: GuiTreeId) -> Option<&GuiTree> {
         self.trees.get(tree_key)
     }
 
-    pub fn get_tree_mut(&mut self, tree_key: SlotKey) -> Option<&mut GuiTree> {
+    pub fn get_tree_mut(&mut self, tree_key: GuiTreeId) -> Option<&mut GuiTree> {
         self.trees.get_mut(tree_key)
     }
 
-    pub fn bring_tree_to_front(&mut self, tree_key: SlotKey) {
+    pub fn bring_tree_to_front(&mut self, tree_key: GuiTreeId) {
         if self.trees.contains_key(tree_key) {
             self.draw_order.retain(|&t| t != tree_key);
             self.draw_order.push(tree_key);
@@ -109,14 +114,14 @@ impl GuiTrees {
 }
 
 pub struct GuiTree {
-    root: SlotKey,
-    order_cache: Vec<SlotKey>,
+    root: GuiNodeId,
+    order_cache: Vec<GuiNodeId>,
     order_dirty: bool,
     render_dirty: bool
 }
 
 impl GuiTree {
-    pub fn new(root: SlotKey) -> Self {
+    pub fn new(root: GuiNodeId) -> Self {
         Self {
             root,
             order_cache: Vec::new(),
@@ -144,7 +149,7 @@ impl GuiTree {
         self.order_dirty = false;
     }
 
-    pub fn mark_measure_arrange_dirty(&mut self, gui_context: &mut GuiContext, key: SlotKey) {
+    pub fn mark_measure_arrange_dirty(&mut self, gui_context: &mut GuiContext, key: GuiNodeId) {
         let mut current_key = Some(key);
 
         while let Some(node_key) = current_key {
@@ -162,7 +167,7 @@ impl GuiTree {
         }
     }
 
-    pub fn add_child(&mut self, gui_context: &mut GuiContext, parent_key: SlotKey, child_key: SlotKey) {
+    pub fn add_child(&mut self, gui_context: &mut GuiContext, parent_key: GuiNodeId, child_key: GuiNodeId) {
         let old_parent_key_option = if let Some(child_node) = gui_context.nodes.get_mut(child_key) {
             let old_parent = child_node.parent;
             child_node.parent = Some(parent_key);
@@ -188,7 +193,7 @@ impl GuiTree {
     }
 
     // This function removes the child from its parent but does not delete from the SlotMap
-    pub fn detach(&mut self, gui_context: &mut GuiContext, node_key: SlotKey) {
+    pub fn detach(&mut self, gui_context: &mut GuiContext, node_key: GuiNodeId) {
         if let Some(node) = gui_context.nodes.get_mut(node_key) {
             let old_parent_option = node.parent;
             node.parent = None;
@@ -206,7 +211,7 @@ impl GuiTree {
         }
     }
 
-    pub fn despawn_subtree(&mut self, gui_context: &mut GuiContext, node_key: SlotKey) {
+    pub fn despawn_subtree(&mut self, gui_context: &mut GuiContext, node_key: GuiNodeId) {
         // Detach first to remove any parent node reference
         self.detach(gui_context, node_key);
 
@@ -224,7 +229,7 @@ impl GuiTree {
         }
     }
 
-    pub fn set_fill_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, fill_color: Vec4) {
+    pub fn set_fill_color(&mut self, gui_context: &mut GuiContext, key: GuiNodeId, fill_color: Vec4) {
         if let Some(node) = gui_context.nodes.get_mut(key) {
             if node.style_attributes.fill_color != fill_color {
                 node.style_attributes.fill_color = fill_color;
@@ -233,7 +238,7 @@ impl GuiTree {
         }
     }
 
-    pub fn set_border_color(&mut self, gui_context: &mut GuiContext, key: SlotKey, border_color: Vec4) {
+    pub fn set_border_color(&mut self, gui_context: &mut GuiContext, key: GuiNodeId, border_color: Vec4) {
         if let Some(node) = gui_context.nodes.get_mut(key) {
             if node.style_attributes.border_color != border_color {
                 node.style_attributes.border_color = border_color;
@@ -242,7 +247,7 @@ impl GuiTree {
         }
     }
 
-    pub fn set_corner_radii(&mut self, gui_context: &mut GuiContext, key: SlotKey, corner_radii: Vec4) {
+    pub fn set_corner_radii(&mut self, gui_context: &mut GuiContext, key: GuiNodeId, corner_radii: Vec4) {
         if let Some(node) = gui_context.nodes.get_mut(key) {
             if node.style_attributes.corner_radii != corner_radii {
                 node.style_attributes.corner_radii = corner_radii;
@@ -251,7 +256,7 @@ impl GuiTree {
         }
     }
 
-    pub fn set_border_width(&mut self, gui_context: &mut GuiContext, key: SlotKey, border_width: f32) {
+    pub fn set_border_width(&mut self, gui_context: &mut GuiContext, key: GuiNodeId, border_width: f32) {
         if let Some(node) = gui_context.nodes.get_mut(key) {
             if node.style_attributes.border_width != border_width {
                 node.style_attributes.border_width = border_width;
@@ -262,8 +267,8 @@ impl GuiTree {
 }
 
 pub struct GuiNode {
-    pub parent: Option<SlotKey>,
-    pub children: Vec<SlotKey>,
+    pub parent: Option<GuiNodeId>,
+    pub children: Vec<GuiNodeId>,
     pub layout_attributes: GuiLayoutAttributes,
     pub style_attributes: GuiStyleAttributes,
     pub widget_type: Widget,
@@ -339,9 +344,9 @@ impl GuiManager {
 
 pub struct GuiRenderer {
     gui_pipeline: wgpu::RenderPipeline,
-    gui_rects: SecondaryMap<GuiRect>,
-    gui_tree_render_lists: SecondaryMap<RenderList>,
-    gui_draw_order: Vec<SlotKey>,
+    gui_rects: SecondaryMap<GuiNodeId, GuiRect>,
+    gui_tree_render_lists: SecondaryMap<GuiTreeId, RenderList>,
+    gui_draw_order: Vec<GuiTreeId>,
     pub font_atlas_bind_groups: Vec<wgpu::BindGroup>,
     pub screen_resized: bool
 }
@@ -431,7 +436,7 @@ impl GuiRenderer {
         }
     }
 
-    pub fn measure_pass(&mut self, key: SlotKey, nodes: &SlotMap<GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>) {
+    pub fn measure_pass(&mut self, key: GuiNodeId, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>) {
         if let Some(node) = nodes.get(key) {
             if node.measure_arrange_dirty || self.screen_resized {
                 let desired_size = match node.widget_type {
@@ -487,7 +492,7 @@ impl GuiRenderer {
         }
     }
 
-    fn aggregate_children(&self, node: &GuiNode, nodes: &SlotMap<GuiNode>) -> Vec2 {
+    fn aggregate_children(&self, node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>) -> Vec2 {
         let mut desired_size = Vec2::new(0.0, 0.0);
 
         for &key in &node.children {
@@ -504,7 +509,7 @@ impl GuiRenderer {
         desired_size
     }
 
-    fn arrange_pass(&mut self, key: SlotKey, node: &GuiNode, nodes: &SlotMap<GuiNode>) {
+    fn arrange_pass(&mut self, key: GuiNodeId, node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>) {
         let final_rect = if let Some(rect) = self.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
         let padding_adjusted_final_rect_position = final_rect.final_position + node.layout_attributes.padding.position_adjustment();
         let padding_adjusted_final_rect_size = final_rect.final_size - node.layout_attributes.padding.size_adjustment(); 
@@ -593,7 +598,7 @@ impl GuiRenderer {
 
     fn arrange_anchored(
         &mut self,
-        key: SlotKey,
+        key: GuiNodeId,
         min_size: Vec2,
         max_size: Vec2, 
         anchor_left: f32,
@@ -634,7 +639,7 @@ impl GuiRenderer {
         }
     }
 
-    fn upload_gui_render_instance_to_gpu(&mut self, gui_tree_key: SlotKey, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) {
+    fn upload_gui_render_instance_to_gpu(&mut self, gui_tree_key: GuiTreeId, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) {
         let render_list = if let Some(render_list) = self.gui_tree_render_lists.get_mut(gui_tree_key) {
             render_list.clear();
             render_list
