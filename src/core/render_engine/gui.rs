@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec4};
-use wgpu::vertex_attr_array;
+use wgpu::{vertex_attr_array};
 
-use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::FontSpecification, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap, SparseSecondaryMap}}, include_str_from_project_path};
+use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotKey, SlotMap, SparseSecondaryMap}}, include_str_from_project_path};
 
 pub mod font_renderer;
 
@@ -17,7 +17,7 @@ pub enum TextAlign {
 #[derive(Clone)]
 pub struct LabelProperties {
     pub text: String,
-    pub font_id: u32,
+    pub font_id: FontAtlasTextureId,
     pub font_size: f32,
     pub align_x: TextAlign,
     pub align_y: TextAlign,
@@ -302,12 +302,48 @@ impl GuiManager {
     desired_size: Vec2
  }
 
+ pub struct DrawBatch {
+    pub texture_id: FontAtlasTextureId,
+    pub instance_range: std::ops::Range<u32>
+ }
+
+ pub struct RenderList {
+    draw_batches: Vec<DrawBatch>,
+    gui_element_vec_buffer: VecBuffer<GuiElementInstance>
+ }
+
+ impl RenderList {
+    fn clear(&mut self) {
+        self.draw_batches.clear();
+        self.gui_element_vec_buffer.clear();
+    }
+
+    fn push_quad(&mut self, font_texture_id: FontAtlasTextureId, instance: GuiElementInstance) {
+        let start_index = self.gui_element_vec_buffer.len() as u32;
+        self.gui_element_vec_buffer.push(instance);
+        let end_index = start_index + 1;
+        
+        if let Some(last_batch) = self.draw_batches.last_mut() {
+            if last_batch.texture_id == font_texture_id {
+                last_batch.instance_range.end = end_index;
+                return;
+            }
+        }
+
+        self.draw_batches.push(DrawBatch { 
+            texture_id: font_texture_id, 
+            instance_range: start_index..end_index
+        });
+    }
+ }
+
 pub struct GuiRenderer {
     gui_pipeline: wgpu::RenderPipeline,
     gui_rects: SecondaryMap<GuiRect>,
-    gui_gpu_instance_lists: SecondaryMap<VecBuffer<GuiElementInstance>>,
+    gui_tree_render_lists: SecondaryMap<RenderList>,
     gui_draw_order: Vec<SlotKey>,
     pub font_atlas_bind_groups: Vec<wgpu::BindGroup>,
+    pub screen_resized: bool
 }
 
 impl GuiRenderer {
@@ -320,9 +356,10 @@ impl GuiRenderer {
         Self {
             gui_pipeline: create_gui_pipeline(device, config, screen_size_bind_group_layout, texture_bind_group_layout),
             gui_rects: SecondaryMap::new(),
-            gui_gpu_instance_lists: SecondaryMap::new(),
+            gui_tree_render_lists: SecondaryMap::new(),
             gui_draw_order: Vec::new(),
-            font_atlas_bind_groups: Vec::new()
+            font_atlas_bind_groups: Vec::new(),
+            screen_resized: false
         }
     }
 
@@ -333,7 +370,7 @@ impl GuiRenderer {
             if let Some(gui_tree) = gui_trees.get_tree_mut(gui_tree_key) {
                 self.compute_layout(gui_tree, gui_context, render_engine.window_logical_width, render_engine.window_logical_height);
                 
-                if gui_tree.render_dirty {
+                if gui_tree.render_dirty || self.screen_resized {
                     self.upload_gui_render_instance_to_gpu(gui_tree_key, gui_tree, gui_context, render_engine);
                     gui_tree.render_dirty = false;
                 }
@@ -341,9 +378,11 @@ impl GuiRenderer {
         }
 
         // Remove any entries that no longer exist in the parent GuiTree SlotMap to clean up unused GPU Buffers
-        self.gui_gpu_instance_lists.retain(|key, _| gui_trees.trees.contains_key(key));
+        self.gui_tree_render_lists.retain(|key, _| gui_trees.trees.contains_key(key));
 
         self.gui_draw_order = draw_order;
+
+        self.screen_resized = false;
     }
 
     fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &mut GuiContext, viewport_width: f32, viewport_height: f32) {
@@ -356,7 +395,7 @@ impl GuiRenderer {
         // Top-Down Pass (Arrange and Position from Root -> Leaves)
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
-                if node.measure_arrange_dirty {
+                if node.measure_arrange_dirty || self.screen_resized {
                     if let GuiPositionMode::Anchored { 
                         anchor_left, 
                         anchor_top, 
@@ -394,7 +433,7 @@ impl GuiRenderer {
 
     pub fn measure_pass(&mut self, key: SlotKey, nodes: &SlotMap<GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>) {
         if let Some(node) = nodes.get(key) {
-            if node.measure_arrange_dirty {
+            if node.measure_arrange_dirty || self.screen_resized {
                 let desired_size = match node.widget_type {
                     Widget::Container => self.aggregate_children(node, nodes).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
                     Widget::Label(ref label_props) => {
@@ -407,7 +446,7 @@ impl GuiRenderer {
                             secondary_maps.text_cache.get_mut(key).unwrap()
                         };
 
-                        let font_spec = &font_metrics[label_props.font_id as usize];
+                        let font_spec = &font_metrics[label_props.font_id.0 as usize];
                         let mut total_height: f32 = 0.0;
                         let mut cursor_position = 0.0;
                         for character in label_props.text.chars() {
@@ -587,38 +626,79 @@ impl GuiRenderer {
         }
     }
 
+    fn get_render_mode_for_font(font_id: FontAtlasTextureId, gui_context: &GuiContext) -> u32 {
+        let font_spec = &gui_context.font_metrics[font_id.0 as usize];
+        match font_spec.text_render_mode {
+            font_renderer::TextRenderMode::Bitmap => 2,
+            font_renderer::TextRenderMode::Sdf => 3,
+        }
+    }
+
     fn upload_gui_render_instance_to_gpu(&mut self, gui_tree_key: SlotKey, gui_tree: &GuiTree, gui_context: &GuiContext, render_engine: &RenderEngine) {
-        let gui_gpu_vec_buffer = if let Some(vec_buffer) = self.gui_gpu_instance_lists.get_mut(gui_tree_key) {
-            vec_buffer.clear();
-            vec_buffer
+        let render_list = if let Some(render_list) = self.gui_tree_render_lists.get_mut(gui_tree_key) {
+            render_list.clear();
+            render_list
         } else {
-            self.gui_gpu_instance_lists.insert(gui_tree_key, VecBuffer::new(&render_engine.device, "Gui Tree", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST));
-            self.gui_gpu_instance_lists.get_mut(gui_tree_key).unwrap()
+            self.gui_tree_render_lists.insert(gui_tree_key, RenderList {
+                draw_batches: Vec::new(),
+                gui_element_vec_buffer: VecBuffer::new(&render_engine.device, "Gui Tree", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST)
+            });
+            self.gui_tree_render_lists.get_mut(gui_tree_key).unwrap()
         };
+
+        let mut current_texture_id = FontAtlasTextureId(0);
 
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
                 if let Some(final_rect) = self.gui_rects.get(key) {
                     match node.widget_type {
-                        Widget::Label(_) => {
+                        Widget::Label(ref label_props) => {
                             if let Some(text_cache) = gui_context.secondary_maps.text_cache.get(key) {
+                                current_texture_id = label_props.font_id;
+
+                                let horizontal_position = match label_props.align_x {
+                                    TextAlign::Start => final_rect.final_position.x,
+                                    TextAlign::Center => {
+                                        let half_text_size = text_cache.text_bounds.x / 2.0;
+                                        let parent_half_x = final_rect.final_position.x + (final_rect.final_size.x / 2.0);
+                                        parent_half_x - half_text_size
+                                    },
+                                    TextAlign::End => {
+                                        let parent_right = final_rect.final_position.x + final_rect.final_size.x;
+                                        parent_right - text_cache.text_bounds.x
+                                    },
+                                };
+
+                                let vertical_position = match label_props.align_y {
+                                    TextAlign::Start => final_rect.final_position.y,
+                                    TextAlign::Center => {
+                                        let half_text_size = text_cache.text_bounds.y / 2.0;
+                                        let parent_half_y = final_rect.final_position.y + (final_rect.final_size.y / 2.0);
+                                        parent_half_y - half_text_size
+                                    },
+                                    TextAlign::End => {
+                                        let parent_bottom = final_rect.final_position.y + final_rect.final_size.y;
+                                        parent_bottom - text_cache.text_bounds.y
+                                    },
+                                };
+
                                 for glyph in &text_cache.shaped_glyphs {
-                                    gui_gpu_vec_buffer.push(GuiElementInstance { 
-                                        position: final_rect.final_position + glyph.offset, 
+                                    render_list.push_quad(label_props.font_id, GuiElementInstance { 
+                                        position: Vec2::new(horizontal_position, vertical_position) + glyph.offset, 
                                         size: glyph.size, 
                                         uv_bounds: glyph.uv_bounds, 
                                         fill_color: node.style_attributes.fill_color,
                                         border_color: node.style_attributes.border_color,
                                         corner_radii: node.style_attributes.corner_radii,
                                         border_width: node.style_attributes.border_width, 
-                                        mode: 3, 
+                                        mode: GuiRenderer::get_render_mode_for_font(label_props.font_id, gui_context), 
                                         _padding: Default::default() 
                                     });
                                 }
                             }
                         },
                         _ => {
-                            gui_gpu_vec_buffer.push(GuiElementInstance {
+                            render_list.push_quad(current_texture_id, GuiElementInstance {
                                 position: final_rect.final_position,
                                 size: final_rect.final_size,
                                 uv_bounds: Vec4::default(),
@@ -635,18 +715,21 @@ impl GuiRenderer {
             }
         }
 
-        gui_gpu_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
+        render_list.gui_element_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
 
     pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup) { 
         for &tree_key in &self.gui_draw_order {
-            if let Some(gui_instance_buffer) = self.gui_gpu_instance_lists.get(tree_key) {
+            if let Some(render_list) = self.gui_tree_render_lists.get(tree_key) {
                 render_pass.set_pipeline(&self.gui_pipeline);
-                render_pass.set_vertex_buffer(0, gui_instance_buffer.get_buffer().slice(..));
+                render_pass.set_vertex_buffer(0, render_list.gui_element_vec_buffer.get_buffer().slice(..));
                 render_pass.set_bind_group(0, screen_size_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.font_atlas_bind_groups[0], &[]);
-                // There are 6 indices that need to be drawn
-                render_pass.draw(0..6, 0..gui_instance_buffer.len() as u32);
+
+                for draw_batch in &render_list.draw_batches {
+                    render_pass.set_bind_group(1, &self.font_atlas_bind_groups[draw_batch.texture_id.0 as usize], &[]);
+                    // There are 6 indices that need to be drawn
+                    render_pass.draw(0..6, draw_batch.instance_range.clone());
+                }
             }
         }
     }

@@ -94,9 +94,15 @@ impl CharacterSpecification {
     }
 }
 
+pub enum TextRenderMode {
+    Bitmap,
+    Sdf
+}
+
 pub struct FontSpecification {
     _atlas: AtlasData,
     _metrics: MetricData,
+    pub text_render_mode: TextRenderMode,
     pub glyphs: HashMap<char, CharacterSpecification>,
     _kerning: Vec<String>
 }
@@ -110,9 +116,16 @@ impl FontSpecification {
             glyphs_hash_map.insert(character, character_spec);
         }
 
+        let text_render_mode = if font_info.atlas.font_type == "sdf" {
+            TextRenderMode::Sdf
+        } else {
+            TextRenderMode::Bitmap
+        };
+
         Self {
             _atlas: font_info.atlas,
             _metrics: font_info.metrics,
+            text_render_mode,
             glyphs: glyphs_hash_map,
             _kerning: font_info.kerning
         }
@@ -150,6 +163,7 @@ pub fn get_font_from_defaults(font: DefaultFonts, device: &wgpu::Device, queue: 
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FontAtlasTextureId(pub u32);
 
 pub fn register_font(
