@@ -2,6 +2,7 @@ use std::{ops::Range, sync::Arc};
 
 use mesh::Mesh;
 use winit::window::Window;
+use crate::core::render_engine::texture::TextureId;
 
 pub mod buffer;
 pub mod gui;
@@ -29,6 +30,7 @@ pub struct RenderEngine {
     pub window_logical_width: f32,
     pub window_logical_height: f32,
     pub aspect_ratio: f32,
+    texture_map: Vec<wgpu::BindGroup>
 }
 
 impl RenderEngine {
@@ -98,6 +100,7 @@ impl RenderEngine {
             window_logical_width: width as f32 / scale_factor,
             window_logical_height: height as f32 / scale_factor,
             aspect_ratio,
+            texture_map: Vec::new()
         }
     }
 
@@ -160,6 +163,17 @@ impl RenderEngine {
         self.config.height = new_height;
         self.aspect_ratio = new_width as f32 / new_height as f32;
         self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn register_texture(&mut self, texture_bind_group: wgpu::BindGroup) -> TextureId {
+        let texture_index = self.texture_map.len() as u32;
+        self.texture_map.push(texture_bind_group);
+
+        TextureId(texture_index)
+    }
+
+    pub fn get_texture_bind_group(&self, texture_id: TextureId) -> &wgpu::BindGroup {
+        &self.texture_map[texture_id.0 as usize]
     }
 }
 

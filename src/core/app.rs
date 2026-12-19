@@ -11,7 +11,7 @@ const FRAMES_PER_UPDATE_MICRO_SECONDS: u128 = 1600;
 pub struct App<WorldData, RenderData> {
     app_name: &'static str,
     window: Option<Arc<winit::window::Window>>,
-    startup_hook: fn(&mut InputManager, &RenderEngine) -> (WorldData, RenderData),
+    startup_hook: fn(&mut InputManager, &mut RenderEngine) -> (WorldData, RenderData),
     resize_hook: fn(&mut WorldData, &mut RenderData, &RenderEngine),
     update_hook: fn(&mut WorldData, &InputManager),
     prepare_hook: fn(&mut WorldData, &mut RenderData, &RenderEngine),
@@ -29,7 +29,7 @@ pub struct App<WorldData, RenderData> {
 impl<WorldData, RenderData> App<WorldData, RenderData> {
     pub fn new(
         app_name: &'static str,  
-        startup_hook: fn(&mut InputManager, &RenderEngine) -> (WorldData, RenderData),
+        startup_hook: fn(&mut InputManager, &mut RenderEngine) -> (WorldData, RenderData),
         resize_hook: fn(&mut WorldData, &mut RenderData, &RenderEngine), 
         update_hook: fn(&mut WorldData, &InputManager),
         prepare_hook: fn(&mut WorldData, &mut RenderData, &RenderEngine), 
@@ -146,7 +146,7 @@ impl<'a, WorldData, RenderData> ApplicationHandler<EngineEvent> for AppRunner<'a
         let scale_factor = self.app.window.as_ref().unwrap().scale_factor();
 
         if self.app.is_startup {
-            let (app_world_data, app_render_data) = (self.app.startup_hook)(&mut self.app.input_manager, &self.app.render_engine.as_ref().unwrap());
+            let (app_world_data, app_render_data) = (self.app.startup_hook)(&mut self.app.input_manager, self.app.render_engine.as_mut().unwrap());
             self.app.world_data = Some(app_world_data);
             self.app.render_data = Some(app_render_data);
             self.app.is_startup = false;

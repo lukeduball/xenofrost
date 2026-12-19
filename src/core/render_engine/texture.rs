@@ -2,6 +2,9 @@ use glam::Vec2;
 use image::GenericImageView;
 use wgpu::BindGroupDescriptor;
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct TextureId(pub u32);
+
 pub struct TextureCoordUtil {
     width: u32,
     height: u32,

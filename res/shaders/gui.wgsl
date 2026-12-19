@@ -78,21 +78,26 @@ fn sd_rounded_box(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
 }
 
 @group(1) @binding(0)
-var texture: texture_2d<f32>;
+var font_texture: texture_2d<f32>;
 @group(1) @binding(1)
+var font_texture_sampler: sampler;
+
+@group(2) @binding(0)
+var texture: texture_2d<f32>;
+@group(2) @binding(1)
 var texture_sampler: sampler;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Bitmap Glyph Atlas Mode
     if (in.mode == 2u) {
-        let alpha = textureSampleLevel(texture, texture_sampler, in.uv, 0.0).r;
+        let alpha = textureSampleLevel(font_texture, font_texture_sampler, in.uv, 0.0).r;
         return vec4<f32>(in.fill_color.rgb, in.fill_color.a * alpha);
     }
 
     // SDF Bitmap Glyph Atlas Mode
     if (in.mode == 3u) {
-        let distance = textureSampleLevel(texture, texture_sampler, in.uv, 0.0).r;
+        let distance = textureSampleLevel(font_texture, font_texture_sampler, in.uv, 0.0).r;
         let aa = fwidth(distance);
         let alpha = smoothstep(-aa, aa, distance);
         return vec4<f32>(in.fill_color.rgb, in.fill_color.a * alpha);

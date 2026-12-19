@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec4};
 use wgpu::{vertex_attr_array};
 
-use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
+use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}, texture::TextureId}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
 
 pub mod font_renderer;
 
@@ -28,9 +28,32 @@ pub struct LabelProperties {
     pub align_y: TextAlign,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImageFit {
+    #[default]
+    Stretch,
+    /// Scales the image uniformly within the rect without cropping
+    Contain,
+    /// Scales uniformly to fill the rect with cropping
+    Cover,
+    /// Centers the image at its source_size without scaling
+    Original
+}
+
+#[derive(Clone, Copy)]
+pub struct ImageProperties {
+    texture_id: TextureId,
+    image_fit: ImageFit,
+    source_size: Vec2,
+    mirror_x: bool,
+    mirror_y: bool,
+    // TODO add 9-slice support
+}
+
 pub enum Widget {
     Container,
     Label(LabelProperties),
+    Image(ImageProperties)
 }
 
 pub struct ShapedGlyph {
@@ -479,6 +502,9 @@ impl GuiRenderer {
                         text_cache.text_bounds = Vec2::new(cursor_position, total_height);
                         text_cache.text_bounds
                     },
+                    Widget::Image(image_props) => {
+                        todo!()
+                    }
                 };
 
                 let margin_adjusted_desired_size = if let GuiPositionMode::Flow { margin, .. } = node.layout_attributes.position_mode {
@@ -732,6 +758,7 @@ impl GuiRenderer {
 
                 for draw_batch in &render_list.draw_batches {
                     render_pass.set_bind_group(1, &self.font_atlas_bind_groups[draw_batch.texture_id.0 as usize], &[]);
+                    render_pass.set_bind_group(2, &self.font_atlas_bind_groups[0], &[]);
                     // There are 6 indices that need to be drawn
                     render_pass.draw(0..6, draw_batch.instance_range.clone());
                 }
@@ -880,7 +907,7 @@ fn create_gui_pipeline(
 ) -> wgpu::RenderPipeline {
     let pipeline_layout_descriptor = PipelineLayoutDescriptor {
         label: "GUI Pipeline",
-        bind_group_layouts: vec![screen_size_bind_group_layout, texture_bind_group_layout]
+        bind_group_layouts: vec![screen_size_bind_group_layout, texture_bind_group_layout, texture_bind_group_layout]
     };
     let shader_module = create_shader(device, "GUI Shader", include_str_from_project_path!("/res/shaders/gui.wgsl"));
     let mut pipeline_descriptor = create_default_pipeline2d_descriptor(config, &pipeline_layout_descriptor, &shader_module);
