@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec4};
+use glam::{Vec2, Vec4, Vec4Swizzles};
 use wgpu::{vertex_attr_array};
 
 use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}, texture::TextureId}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
@@ -42,11 +42,12 @@ pub enum ImageFit {
 
 #[derive(Clone, Copy)]
 pub struct ImageProperties {
-    texture_id: TextureId,
-    image_fit: ImageFit,
-    source_size: Vec2,
-    mirror_x: bool,
-    mirror_y: bool,
+    pub texture_id: TextureId,
+    pub uv_bounds: Vec4,
+    pub image_fit: ImageFit,
+    pub source_size: Vec2,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
     // TODO add 9-slice support
 }
 
@@ -331,7 +332,8 @@ impl GuiManager {
  }
 
  pub struct DrawBatch {
-    pub texture_id: FontAtlasTextureId,
+    pub font_id: FontAtlasTextureId,
+    pub texture_id: TextureId,
     pub instance_range: std::ops::Range<u32>
  }
 
@@ -346,20 +348,21 @@ impl GuiManager {
         self.gui_element_vec_buffer.clear();
     }
 
-    fn push_quad(&mut self, font_texture_id: FontAtlasTextureId, instance: GuiElementInstance) {
+    fn push_quad(&mut self, font_texture_id: FontAtlasTextureId, texture_id: TextureId, instance: GuiElementInstance) {
         let start_index = self.gui_element_vec_buffer.len() as u32;
         self.gui_element_vec_buffer.push(instance);
         let end_index = start_index + 1;
         
         if let Some(last_batch) = self.draw_batches.last_mut() {
-            if last_batch.texture_id == font_texture_id {
+            if last_batch.font_id == font_texture_id && last_batch.texture_id == texture_id{
                 last_batch.instance_range.end = end_index;
                 return;
             }
         }
 
         self.draw_batches.push(DrawBatch { 
-            texture_id: font_texture_id, 
+            font_id: font_texture_id, 
+            texture_id: texture_id,
             instance_range: start_index..end_index
         });
     }
@@ -503,7 +506,7 @@ impl GuiRenderer {
                         text_cache.text_bounds
                     },
                     Widget::Image(image_props) => {
-                        todo!()
+                        image_props.source_size.max(node.layout_attributes.min_size)
                     }
                 };
 
@@ -677,7 +680,9 @@ impl GuiRenderer {
             self.gui_tree_render_lists.get_mut(gui_tree_key).unwrap()
         };
 
-        let mut current_texture_id = FontAtlasTextureId(0);
+        // TODO: Add an optimization - during the traversal of the UI tree populate these with the first values encountered so that if the same font and texture are used the same time only one draw call is created
+        let mut current_font_id = FontAtlasTextureId(0);
+        let mut current_texture_id = TextureId(0);
 
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
@@ -685,7 +690,7 @@ impl GuiRenderer {
                     match node.widget_type {
                         Widget::Label(ref label_props) => {
                             if let Some(text_cache) = gui_context.secondary_maps.text_cache.get(key) {
-                                current_texture_id = label_props.font_id;
+                                current_font_id = label_props.font_id;
 
                                 let horizontal_position = match label_props.align_x {
                                     TextAlign::Start => final_rect.final_position.x,
@@ -714,7 +719,7 @@ impl GuiRenderer {
                                 };
 
                                 for glyph in &text_cache.shaped_glyphs {
-                                    render_list.push_quad(label_props.font_id, GuiElementInstance { 
+                                    render_list.push_quad(label_props.font_id, current_texture_id, GuiElementInstance { 
                                         position: Vec2::new(horizontal_position, vertical_position) + glyph.offset, 
                                         size: glyph.size, 
                                         uv_bounds: glyph.uv_bounds, 
@@ -728,8 +733,82 @@ impl GuiRenderer {
                                 }
                             }
                         },
+                        Widget::Image(image_props) => {
+                            current_texture_id = image_props.texture_id;
+
+                            let mut uv_bounds = image_props.uv_bounds;
+                            let mut position = final_rect.final_position;
+                            let mut size = final_rect.final_size;
+
+                            if image_props.source_size.x > 0.0 && image_props.source_size.y > 0.0 && final_rect.final_size.x > 0.0 && final_rect.final_size.y > 0.0 {
+                                let image_aspect_ratio = image_props.source_size.x / image_props.source_size.y;
+                                let rectangle_aspect_ratio = final_rect.final_size.x / final_rect.final_size.y;
+
+                                match image_props.image_fit {
+                                    ImageFit::Stretch => {},
+                                    ImageFit::Contain => {
+                                        // image is wider than the container: adjust height and center vertically
+                                        if image_aspect_ratio > rectangle_aspect_ratio {
+                                            let new_height = final_rect.final_size.x / image_aspect_ratio;
+                                            position.y += (final_rect.final_size.y - new_height) / 2.0;
+                                            size.y = new_height;
+                                        }
+                                        // image is taller than the container: adjust width and center horizontally
+                                        else {
+                                            let new_width = final_rect.final_size.y * image_aspect_ratio;
+                                            position.x += (final_rect.final_size.x - new_width) / 2.0;
+                                            size.x = new_width;
+                                        }
+                                    },
+                                    ImageFit::Cover => {
+                                        let u_middle = uv_bounds.xz().element_sum() / 2.0;
+                                        let v_middle = uv_bounds.yw().element_sum() / 2.0;
+                                        let u_half_size = (uv_bounds.z - uv_bounds.x) / 2.0;
+                                        let v_half_size = (uv_bounds.w - uv_bounds.y) / 2.0;
+
+                                        // image is wider than the container: crop left and right uvs
+                                        if image_aspect_ratio > rectangle_aspect_ratio {
+                                            let scale = rectangle_aspect_ratio / image_aspect_ratio;
+                                            uv_bounds.x = u_middle - u_half_size * scale;
+                                            uv_bounds.z = u_middle + u_half_size * scale;
+                                        } 
+                                        // image is taller than the container: crop top and bottom uvs
+                                        else {
+                                            let scale = image_aspect_ratio / rectangle_aspect_ratio;
+                                            uv_bounds.y = v_middle - v_half_size * scale;
+                                            uv_bounds.w = v_middle + v_half_size * scale;
+                                        }
+                                    },
+                                    ImageFit::Original => {
+                                        position += (final_rect.final_position - image_props.source_size) / 2.0;
+                                        size = image_props.source_size;
+                                    },
+                                };
+
+                            }
+
+                            if image_props.mirror_x {
+                                uv_bounds = uv_bounds.zyxw();
+                            } 
+
+                            if image_props.mirror_y {
+                                uv_bounds = uv_bounds.xwzy();
+                            }
+
+                           render_list.push_quad(current_font_id, image_props.texture_id, GuiElementInstance {
+                                position,
+                                size,
+                                uv_bounds,
+                                fill_color: node.style_attributes.fill_color,
+                                border_color: node.style_attributes.border_color,
+                                corner_radii: node.style_attributes.corner_radii,
+                                border_width: node.style_attributes.border_width,
+                                mode: 1,
+                                _padding: Default::default()
+                            });
+                        }
                         _ => {
-                            render_list.push_quad(current_texture_id, GuiElementInstance {
+                            render_list.push_quad(current_font_id, current_texture_id, GuiElementInstance {
                                 position: final_rect.final_position,
                                 size: final_rect.final_size,
                                 uv_bounds: Vec4::default(),
@@ -749,7 +828,7 @@ impl GuiRenderer {
         render_list.gui_element_vec_buffer.update_buffer_data(&render_engine.device, &render_engine.queue);
     }
 
-    pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup) { 
+    pub fn render(&self, render_pass: &mut wgpu::RenderPass, screen_size_bind_group: &wgpu::BindGroup, render_engine: &RenderEngine) { 
         for &tree_key in &self.gui_draw_order {
             if let Some(render_list) = self.gui_tree_render_lists.get(tree_key) {
                 render_pass.set_pipeline(&self.gui_pipeline);
@@ -757,8 +836,8 @@ impl GuiRenderer {
                 render_pass.set_bind_group(0, screen_size_bind_group, &[]);
 
                 for draw_batch in &render_list.draw_batches {
-                    render_pass.set_bind_group(1, &self.font_atlas_bind_groups[draw_batch.texture_id.0 as usize], &[]);
-                    render_pass.set_bind_group(2, &self.font_atlas_bind_groups[0], &[]);
+                    render_pass.set_bind_group(1, &self.font_atlas_bind_groups[draw_batch.font_id.0 as usize], &[]);
+                    render_pass.set_bind_group(2, &render_engine.get_texture_bind_group(draw_batch.texture_id), &[]);
                     // There are 6 indices that need to be drawn
                     render_pass.draw(0..6, draw_batch.instance_range.clone());
                 }
