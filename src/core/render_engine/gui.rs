@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec4, Vec4Swizzles};
 use wgpu::{vertex_attr_array};
 
-use crate::{core::{render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}, texture::TextureId}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
+use crate::{core::{input_manager::InputManager, render_engine::{RenderEngine, buffer::VecBuffer, gui::font_renderer::{FontAtlasTextureId, FontSpecification}, pipeline::{PipelineLayoutDescriptor, VertexState, create_default_pipeline2d_descriptor, create_render_pipeline_from_descriptor, create_shader}, texture::TextureId}, utilities::{SecondaryMap, SlotMap, SparseSecondaryMap}}, define_slot_key, include_str_from_project_path};
 
 pub mod font_renderer;
 
@@ -70,12 +70,14 @@ pub struct TextCache {
 }
 
 pub struct GuiContextSecondaryMaps {
+    gui_rects: SecondaryMap<GuiNodeId, GuiRect>,
     pub text_cache: SparseSecondaryMap<GuiNodeId, TextCache>
 }
 
 impl GuiContextSecondaryMaps {
     fn new() -> Self {
         Self {
+            gui_rects: SecondaryMap::new(),
             text_cache: SparseSecondaryMap::new()
         }
     }
@@ -290,143 +292,103 @@ impl GuiTree {
     }
 }
 
+#[derive(Copy, Clone, Eq, PartialEq, Default)]
+pub enum HitType {
+    #[default]
+    Ignore,
+    /// Hit event is propagates up the chain to the parent node
+    Propagate,
+    /// Hit event is consumed by this node
+    Consume
+}
+
 pub struct GuiNode {
     pub parent: Option<GuiNodeId>,
     pub children: Vec<GuiNodeId>,
     pub layout_attributes: GuiLayoutAttributes,
     pub style_attributes: GuiStyleAttributes,
     pub widget_type: Widget,
+    pub hit_type: HitType,
     pub measure_arrange_dirty: bool
 }
 
 pub struct GuiManager {
     pub gui_context: GuiContext,
-    pub gui_trees: GuiTrees
-}
-
-impl GuiManager {
-    pub fn new() -> Self {
-        Self {
-            gui_context: GuiContext::new(),
-            gui_trees: GuiTrees::new()
-        }
-    }
-
-    pub fn update(&mut self) {
-        for &gui_tree_key in &self.gui_trees.draw_order {
-            if let Some(gui_tree) = self.gui_trees.trees.get_mut(gui_tree_key) {
-                // Update the order cache if it is dirty
-                if gui_tree.order_dirty {
-                    gui_tree.update_order_cache(&self.gui_context);
-                }
-            } 
-        }
-    }
- }
-
- #[derive(Copy, Clone, Default)]
- struct GuiRect {
-    final_position: Vec2,
-    final_size: Vec2,
-    desired_size: Vec2
- }
-
- pub struct DrawBatch {
-    pub font_id: FontAtlasTextureId,
-    pub texture_id: TextureId,
-    pub instance_range: std::ops::Range<u32>
- }
-
- pub struct RenderList {
-    draw_batches: Vec<DrawBatch>,
-    gui_element_vec_buffer: VecBuffer<GuiElementInstance>
- }
-
- impl RenderList {
-    fn clear(&mut self) {
-        self.draw_batches.clear();
-        self.gui_element_vec_buffer.clear();
-    }
-
-    fn push_quad(&mut self, font_texture_id: FontAtlasTextureId, texture_id: TextureId, instance: GuiElementInstance) {
-        let start_index = self.gui_element_vec_buffer.len() as u32;
-        self.gui_element_vec_buffer.push(instance);
-        let end_index = start_index + 1;
-        
-        if let Some(last_batch) = self.draw_batches.last_mut() {
-            if last_batch.font_id == font_texture_id && last_batch.texture_id == texture_id{
-                last_batch.instance_range.end = end_index;
-                return;
-            }
-        }
-
-        self.draw_batches.push(DrawBatch { 
-            font_id: font_texture_id, 
-            texture_id: texture_id,
-            instance_range: start_index..end_index
-        });
-    }
- }
-
-pub struct GuiRenderer {
-    gui_pipeline: wgpu::RenderPipeline,
-    gui_rects: SecondaryMap<GuiNodeId, GuiRect>,
-    gui_tree_render_lists: SecondaryMap<GuiTreeId, RenderList>,
-    gui_draw_order: Vec<GuiTreeId>,
-    pub font_atlas_bind_groups: Vec<wgpu::BindGroup>,
+    pub gui_trees: GuiTrees,
+    pub logical_window_size: Vec2,
     pub screen_resized: bool
 }
 
-impl GuiRenderer {
-    pub fn new(
-        device: &wgpu::Device, 
-        config: &wgpu::SurfaceConfiguration,
-        screen_size_bind_group_layout: &wgpu::BindGroupLayout,
-        texture_bind_group_layout: &wgpu::BindGroupLayout,
-    ) -> Self {
+impl GuiManager {
+    pub fn new(logical_window_size: Vec2) -> Self {
         Self {
-            gui_pipeline: create_gui_pipeline(device, config, screen_size_bind_group_layout, texture_bind_group_layout),
-            gui_rects: SecondaryMap::new(),
-            gui_tree_render_lists: SecondaryMap::new(),
-            gui_draw_order: Vec::new(),
-            font_atlas_bind_groups: Vec::new(),
+            gui_context: GuiContext::new(),
+            gui_trees: GuiTrees::new(),
+            logical_window_size,
             screen_resized: false
         }
     }
 
-    pub fn prepare_gui_render_instances(&mut self, gui_trees: &mut GuiTrees, gui_context: &mut GuiContext, render_engine: &RenderEngine) {
-        let draw_order = gui_trees.draw_order.clone();
+    pub fn update_window_size_on_resize(&mut self, logical_window_size: Vec2) {
+        self.screen_resized = true;
+        self.logical_window_size = logical_window_size;
+    }
 
-        for &gui_tree_key in &draw_order {
-            if let Some(gui_tree) = gui_trees.get_tree_mut(gui_tree_key) {
-                self.compute_layout(gui_tree, gui_context, render_engine.window_logical_width, render_engine.window_logical_height);
-                
-                if gui_tree.render_dirty || self.screen_resized {
-                    self.upload_gui_render_instance_to_gpu(gui_tree_key, gui_tree, gui_context, render_engine);
-                    gui_tree.render_dirty = false;
+    pub fn update(&mut self, input_handler: &InputManager) {
+        let mut mouse_event_captured = false;
+
+        for &gui_tree_key in &self.gui_trees.draw_order {
+            if let Some(gui_tree) = self.gui_trees.trees.get_mut(gui_tree_key) {
+                // If the screen is resized mark all the trees to re-create their render data
+                gui_tree.render_dirty |= self.screen_resized;
+
+                // Update the order cache if it is dirty
+                if gui_tree.order_dirty {
+                    gui_tree.update_order_cache(&self.gui_context);
                 }
-            }
+
+                Self::compute_layout(gui_tree, &mut self.gui_context, self.logical_window_size.x, self.logical_window_size.y, self.screen_resized);
+
+                if !mouse_event_captured {
+                    mouse_event_captured = Self::get_mouse_event_captured(gui_tree, &self.gui_context.nodes, &self.gui_context.secondary_maps, input_handler);
+                }
+            } 
         }
-
-        // Remove any entries that no longer exist in the parent GuiTree SlotMap to clean up unused GPU Buffers
-        self.gui_tree_render_lists.retain(|key, _| gui_trees.trees.contains_key(key));
-
-        self.gui_draw_order = draw_order;
 
         self.screen_resized = false;
     }
 
-    fn compute_layout(&mut self, gui_tree: &GuiTree, gui_context: &mut GuiContext, viewport_width: f32, viewport_height: f32) {
+    fn get_mouse_event_captured(gui_tree: &GuiTree, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &GuiContextSecondaryMaps, input_handler: &InputManager) -> bool {
+        for &key in gui_tree.order_cache.iter().rev() {
+            if let Some(node) = nodes.get(key) {
+                match node.hit_type {
+                    HitType::Ignore => {},
+                    HitType::Propagate | HitType::Consume => {
+                        if let Some(rect) = secondary_maps.gui_rects.get(key) {
+                            if rect.contains_mouse(input_handler.get_mouse_logical()) {
+                                println!("Hit Node {}", key.index);
+                                return true
+                            }
+                        }
+                    },
+                }
+            }
+        }
+
+        false
+    }
+
+    fn compute_layout(gui_tree: &GuiTree, gui_context: &mut GuiContext, viewport_width: f32, viewport_height: f32, screen_resized: bool) {
         // Bottom-Up Pass (Measure Widgets from Leaves -> Root)
         // Order cache is a depth-first search so the reverse order visits all children before its parent
         for &key in gui_tree.order_cache.iter().rev() {
-            self.measure_pass(key, &gui_context.nodes, &mut gui_context.secondary_maps, &gui_context.font_metrics);
+            Self::measure_pass(key, &gui_context.nodes, &mut gui_context.secondary_maps, &gui_context.font_metrics, screen_resized);
         }
 
         // Top-Down Pass (Arrange and Position from Root -> Leaves)
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
-                if node.measure_arrange_dirty || self.screen_resized {
+                if node.measure_arrange_dirty || screen_resized {
                     if let GuiPositionMode::Anchored { 
                         anchor_left, 
                         anchor_top, 
@@ -440,7 +402,7 @@ impl GuiRenderer {
 
                         // Use the viewport if there is not a parent for the position and size (i.e. node is the root)
                         let (parent_position, parent_size) = match node.parent {
-                            Some(parent_key) => match self.gui_rects.get(parent_key) {
+                            Some(parent_key) => match gui_context.secondary_maps.gui_rects.get(parent_key) {
                                 Some(parent_node) => (parent_node.final_position, parent_node.final_size),
                                 None => (Vec2::default(), Vec2::default()),
                             },
@@ -448,11 +410,11 @@ impl GuiRenderer {
                         };
 
                         // Calculate the final position and final size of the anchored node
-                        self.arrange_anchored(key, node.layout_attributes.min_size, node.layout_attributes.max_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
+                        Self::arrange_anchored(key, &mut gui_context.secondary_maps, node.layout_attributes.min_size, node.layout_attributes.max_size, anchor_left, anchor_top, anchor_right, anchor_bottom, anchor_offset_left, anchor_offset_top, anchor_offset_right, anchor_offset_bottom, parent_position, parent_size);
                     }
 
                     // The final position and size of this node are already calculated from a previous pass or through the anchored method
-                    self.arrange_pass(key, node, &gui_context.nodes);
+                    Self::arrange_pass(key, node, &gui_context.nodes, &mut gui_context.secondary_maps);
                 }
             }
 
@@ -462,11 +424,11 @@ impl GuiRenderer {
         }
     }
 
-    pub fn measure_pass(&mut self, key: GuiNodeId, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>) {
+    pub fn measure_pass(key: GuiNodeId, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps, font_metrics: &Vec<FontSpecification>, screen_resized: bool) {
         if let Some(node) = nodes.get(key) {
-            if node.measure_arrange_dirty || self.screen_resized {
+            if node.measure_arrange_dirty || screen_resized {
                 let desired_size = match node.widget_type {
-                    Widget::Container => self.aggregate_children(node, nodes).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
+                    Widget::Container => Self::aggregate_children(node, nodes, secondary_maps).clamp(node.layout_attributes.min_size, node.layout_attributes.max_size),
                     Widget::Label(ref label_props) => {
                         let text_cache = if let Some(text_cache) = secondary_maps.text_cache.get_mut(key) {
                             text_cache.text_bounds = Vec2::splat(0.0);
@@ -516,17 +478,17 @@ impl GuiRenderer {
                     desired_size
                 };
 
-                self.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size: margin_adjusted_desired_size });
+                secondary_maps.gui_rects.insert(key, GuiRect { final_position: Vec2::default(), final_size: Vec2::default(), desired_size: margin_adjusted_desired_size });
             }
         }
     }
 
-    fn aggregate_children(&self, node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>) -> Vec2 {
+    fn aggregate_children(node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &GuiContextSecondaryMaps) -> Vec2 {
         let mut desired_size = Vec2::new(0.0, 0.0);
 
         for &key in &node.children {
             if let Some(child_node) = nodes.get(key) {
-                if let Some(child_rect) = self.gui_rects.get(key) {
+                if let Some(child_rect) = secondary_maps.gui_rects.get(key) {
                     // Ignored any anchored nodes when calculating total desired size of the parent
                     if let GuiPositionMode::Flow{..} = child_node.layout_attributes.position_mode {
                         desired_size += child_rect.desired_size;
@@ -538,8 +500,8 @@ impl GuiRenderer {
         desired_size
     }
 
-    fn arrange_pass(&mut self, key: GuiNodeId, node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>) {
-        let final_rect = if let Some(rect) = self.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
+    fn arrange_pass(key: GuiNodeId, node: &GuiNode, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &mut GuiContextSecondaryMaps) {
+        let final_rect = if let Some(rect) = secondary_maps.gui_rects.get(key) { rect.clone() } else { GuiRect::default() };
         let padding_adjusted_final_rect_position = final_rect.final_position + node.layout_attributes.padding.position_adjustment();
         let padding_adjusted_final_rect_size = final_rect.final_size - node.layout_attributes.padding.size_adjustment(); 
         // If the node has no child layout it will not arrange the child node
@@ -557,7 +519,7 @@ impl GuiRenderer {
 
                     for &child_key in &node.children {
                         if let Some(child_node) = nodes.get(child_key) {
-                            if let Some(child_rect) = self.gui_rects.get(child_key) {
+                            if let Some(child_rect) = secondary_maps.gui_rects.get(child_key) {
                                 if let GuiPositionMode::Flow { grow, .. } = child_node.layout_attributes.position_mode {
                                     total_desired_extent += child_rect.desired_size[flex_index];
                                     total_grow += grow.max(0.0);
@@ -576,7 +538,7 @@ impl GuiRenderer {
 
                     for &child_key in &node.children {
                         if let Some(child_node) = nodes.get(child_key) {
-                            if let Some(child_rect) = self.gui_rects.get_mut(child_key) {
+                            if let Some(child_rect) = secondary_maps.gui_rects.get_mut(child_key) {
                                 if let GuiPositionMode::Flow { grow, align_self, margin } = child_node.layout_attributes.position_mode {
                                     let grow_share = if total_grow > 0.0 && grow > 0.0 {
                                         extra_extent * (grow / total_grow)
@@ -626,8 +588,8 @@ impl GuiRenderer {
     }
 
     fn arrange_anchored(
-        &mut self,
         key: GuiNodeId,
+        secondary_maps: &mut GuiContextSecondaryMaps,
         min_size: Vec2,
         max_size: Vec2, 
         anchor_left: f32,
@@ -654,10 +616,104 @@ impl GuiRenderer {
         let width =  (right_position - left_position).clamp(min_size.x, max_size.x);
         let height = (bottom_position - top_position).clamp(min_size.y, max_size.y);
 
-        if let Some(rect) = self.gui_rects.get_mut(key) {
+        if let Some(rect) = secondary_maps.gui_rects.get_mut(key) {
             rect.final_position = Vec2::new(left_position, top_position);
             rect.final_size = Vec2::new(width, height);
         }
+    }
+ }
+
+ #[derive(Copy, Clone, Default)]
+ struct GuiRect {
+    final_position: Vec2,
+    final_size: Vec2,
+    desired_size: Vec2
+ }
+
+ impl GuiRect {
+    fn contains_mouse(&self, logical_mouse: Vec2) -> bool {
+        let min = self.final_position;
+        let max = self.final_position + self.final_size;
+
+        logical_mouse.x >= min.x && logical_mouse.x <= max.x && logical_mouse.y >= min.y && logical_mouse.y <= max.y
+    }
+ }
+
+ pub struct DrawBatch {
+    pub font_id: FontAtlasTextureId,
+    pub texture_id: TextureId,
+    pub instance_range: std::ops::Range<u32>
+ }
+
+ pub struct RenderList {
+    draw_batches: Vec<DrawBatch>,
+    gui_element_vec_buffer: VecBuffer<GuiElementInstance>
+ }
+
+ impl RenderList {
+    fn clear(&mut self) {
+        self.draw_batches.clear();
+        self.gui_element_vec_buffer.clear();
+    }
+
+    fn push_quad(&mut self, font_texture_id: FontAtlasTextureId, texture_id: TextureId, instance: GuiElementInstance) {
+        let start_index = self.gui_element_vec_buffer.len() as u32;
+        self.gui_element_vec_buffer.push(instance);
+        let end_index = start_index + 1;
+        
+        if let Some(last_batch) = self.draw_batches.last_mut() {
+            if last_batch.font_id == font_texture_id && last_batch.texture_id == texture_id{
+                last_batch.instance_range.end = end_index;
+                return;
+            }
+        }
+
+        self.draw_batches.push(DrawBatch { 
+            font_id: font_texture_id, 
+            texture_id: texture_id,
+            instance_range: start_index..end_index
+        });
+    }
+ }
+
+pub struct GuiRenderer {
+    gui_pipeline: wgpu::RenderPipeline,
+    gui_tree_render_lists: SecondaryMap<GuiTreeId, RenderList>,
+    gui_draw_order: Vec<GuiTreeId>,
+    pub font_atlas_bind_groups: Vec<wgpu::BindGroup>
+}
+
+impl GuiRenderer {
+    pub fn new(
+        device: &wgpu::Device, 
+        config: &wgpu::SurfaceConfiguration,
+        screen_size_bind_group_layout: &wgpu::BindGroupLayout,
+        texture_bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        Self {
+            gui_pipeline: create_gui_pipeline(device, config, screen_size_bind_group_layout, texture_bind_group_layout),
+            gui_tree_render_lists: SecondaryMap::new(),
+            gui_draw_order: Vec::new(),
+            font_atlas_bind_groups: Vec::new()
+        }
+    }
+
+    pub fn prepare_gui_render_instances(&mut self, gui_trees: &mut GuiTrees, gui_context: &mut GuiContext, render_engine: &RenderEngine) {
+        let draw_order = gui_trees.draw_order.clone();
+
+        for &gui_tree_key in &draw_order {
+            if let Some(gui_tree) = gui_trees.get_tree_mut(gui_tree_key) {
+                if gui_tree.render_dirty {
+                    self.upload_gui_render_instance_to_gpu(gui_tree_key, gui_tree, gui_context, render_engine);
+                    gui_tree.render_dirty = false;
+                }
+            }
+        }
+
+        // Remove any entries that no longer exist in the parent GuiTree SlotMap to clean up unused GPU Buffers
+        self.gui_tree_render_lists.retain(|key, _| gui_trees.trees.contains_key(key));
+
+        self.gui_draw_order = draw_order;
     }
 
     fn get_render_mode_for_font(font_id: FontAtlasTextureId, gui_context: &GuiContext) -> u32 {
@@ -686,7 +742,7 @@ impl GuiRenderer {
 
         for &key in &gui_tree.order_cache {
             if let Some(node) = gui_context.nodes.get(key) {
-                if let Some(final_rect) = self.gui_rects.get(key) {
+                if let Some(final_rect) = gui_context.secondary_maps.gui_rects.get(key) {
                     match node.widget_type {
                         Widget::Label(ref label_props) => {
                             if let Some(text_cache) = gui_context.secondary_maps.text_cache.get(key) {

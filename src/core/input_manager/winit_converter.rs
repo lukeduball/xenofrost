@@ -2,6 +2,17 @@ use winit::platform::scancode::PhysicalKeyExtScancode;
 
 use super::KeyCode;
 
+pub(super) fn convert_winit_mouse_button(mouse_button: &winit::event::MouseButton) -> KeyCode {
+    match mouse_button {
+        winit::event::MouseButton::Left => KeyCode::MouseLeft,
+        winit::event::MouseButton::Right => KeyCode::MouseRight,
+        winit::event::MouseButton::Middle => KeyCode::MouseMiddle,
+        winit::event::MouseButton::Back => KeyCode::MouseBack,
+        winit::event::MouseButton::Forward => KeyCode::MouseForward,
+        winit::event::MouseButton::Other(id) => KeyCode::MouseOther(*id),
+    }
+}
+
 pub(super) fn convert_winit_keycode(keycode: &winit::keyboard::KeyCode) -> KeyCode {
     match keycode {
         winit::keyboard::KeyCode::Backquote => KeyCode::Backquote,

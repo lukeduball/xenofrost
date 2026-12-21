@@ -4,6 +4,8 @@ use glam::{IVec2, Vec2};
 use winit::{event::{KeyEvent, WindowEvent}, keyboard::PhysicalKey};
 use winit_converter::convert_winit_keycode;
 
+use crate::core::input_manager::winit_converter::convert_winit_mouse_button;
+
 mod winit_converter;
 
 pub struct Mouse {
@@ -35,6 +37,13 @@ impl KeyState {
             was_pressed: false,
             was_released: false,
         }
+    }
+
+    fn reset(&mut self) {
+        self.is_down = false;
+        self.was_down = false;
+        self.was_pressed = false;
+        self.was_released = false;
     }
 
     /// Returns true is the key is currently pressed down, otherwise false
@@ -78,9 +87,7 @@ impl InputManager {
     }
 
     pub fn get_key_state(&self, key_identifier: &str) -> Option<&KeyState> {
-        let key_code_option = self.key_binding.get(key_identifier);
-
-        if let Some(key_code) = key_code_option {
+        if let Some(key_code) = self.key_binding.get(key_identifier) {
             let key_state = self.key_state.get(&key_code);
             return key_state
         }
@@ -108,21 +115,29 @@ impl InputManager {
                 ..
             } => {
                 let local_keycode = convert_winit_keycode(keycode);
-                let key_state_option = self.key_state.get_mut(&local_keycode);
-                if let Some(key_state) = key_state_option {
+                if let Some(key_state) = self.key_state.get_mut(&local_keycode) {
                     key_state.is_down = state.is_pressed();
                 }
             },
-            WindowEvent::CursorMoved { 
-                device_id: _, 
-                position 
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
+                let local_keycode = convert_winit_mouse_button(button);
+                if let Some(key_state) = self.key_state.get_mut(&local_keycode) {
+                    key_state.is_down = state.is_pressed();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
                 let logical_position = position.to_logical::<f32>(window_scale_factor);
                 self.mouse.physical_position.x = position.x as i32;
                 self.mouse.physical_position.y = position.y as i32;
                 self.mouse.logical_position.x = logical_position.x;
                 self.mouse.logical_position.y = logical_position.y;
             },
+            // If the window loses focus, clear all active key events so an event does not remain stuck
+            WindowEvent::Focused(false) => {
+                for state in self.key_state.values_mut() {
+                    state.reset();
+                }
+            }
             _ => ()
         }
     }
@@ -591,4 +606,16 @@ pub enum KeyCode {
     F34,
     /// General-purpose function key.
     F35,
+    /// Left Mouse Button
+    MouseLeft,
+    /// Right Mouse Button
+    MouseRight,
+    /// Middle Mouse Button
+    MouseMiddle,
+    /// Back Mouse Button
+    MouseBack,
+    /// Forward Mouse Button
+    MouseForward,
+    /// Other Mouse Button with u16 identifier
+    MouseOther(u16)
 }
