@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
 use glam::{IVec2, Vec2};
-use winit::{event::{KeyEvent, WindowEvent}, keyboard::PhysicalKey};
+use winit::{
+    event::{KeyEvent, WindowEvent},
+    keyboard::PhysicalKey,
+};
 use winit_converter::convert_winit_keycode;
 
 use crate::core::input_manager::winit_converter::convert_winit_mouse_button;
@@ -10,14 +13,14 @@ mod winit_converter;
 
 pub struct Mouse {
     physical_position: IVec2,
-    logical_position: Vec2
+    logical_position: Vec2,
 }
 
 impl Mouse {
     fn new() -> Self {
         Self {
             physical_position: IVec2::new(0, 0),
-            logical_position: Vec2::new(0.0, 0.0)
+            logical_position: Vec2::new(0.0, 0.0),
         }
     }
 }
@@ -65,7 +68,7 @@ impl KeyState {
 pub struct InputManager {
     key_binding: HashMap<&'static str, KeyCode>,
     key_state: HashMap<KeyCode, KeyState>,
-    mouse: Mouse
+    mouse: Mouse,
 }
 
 impl InputManager {
@@ -73,7 +76,7 @@ impl InputManager {
         let mut input_manager = Self {
             key_binding: HashMap::new(),
             key_state: HashMap::new(),
-            mouse: Mouse::new()
+            mouse: Mouse::new(),
         };
 
         input_manager.register_key_binding("left_mouse", KeyCode::MouseLeft);
@@ -84,7 +87,7 @@ impl InputManager {
 
     pub fn register_key_binding(&mut self, key_identifier: &'static str, key_code: KeyCode) {
         self.key_binding.insert(key_identifier, key_code.clone());
-        
+
         //If the key has not been registered before create a new KeyState for it. Otherwise it will continue using the already created KeyState
         if !self.key_state.contains_key(&key_code) {
             self.key_state.insert(key_code, KeyState::new());
@@ -94,7 +97,7 @@ impl InputManager {
     pub fn get_key_state(&self, key_identifier: &str) -> Option<&KeyState> {
         if let Some(key_code) = self.key_binding.get(key_identifier) {
             let key_state = self.key_state.get(&key_code);
-            return key_state
+            return key_state;
         }
 
         None
@@ -111,7 +114,7 @@ impl InputManager {
     pub fn process_input(&mut self, event: &WindowEvent, window_scale_factor: f64) {
         match event {
             WindowEvent::KeyboardInput {
-                event: 
+                event:
                     KeyEvent {
                         state,
                         physical_key: PhysicalKey::Code(keycode),
@@ -123,7 +126,7 @@ impl InputManager {
                 if let Some(key_state) = self.key_state.get_mut(&local_keycode) {
                     key_state.is_down = state.is_pressed();
                 }
-            },
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let local_keycode = convert_winit_mouse_button(button);
                 if let Some(key_state) = self.key_state.get_mut(&local_keycode) {
@@ -136,14 +139,14 @@ impl InputManager {
                 self.mouse.physical_position.y = position.y as i32;
                 self.mouse.logical_position.x = logical_position.x;
                 self.mouse.logical_position.y = logical_position.y;
-            },
+            }
             // If the window loses focus, clear all active key events so an event does not remain stuck
             WindowEvent::Focused(false) => {
                 for state in self.key_state.values_mut() {
                     state.reset();
                 }
             }
-            _ => ()
+            _ => (),
         }
     }
 
@@ -622,5 +625,5 @@ pub enum KeyCode {
     /// Forward Mouse Button
     MouseForward,
     /// Other Mouse Button with u16 identifier
-    MouseOther(u16)
+    MouseOther(u16),
 }

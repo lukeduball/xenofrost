@@ -6,5 +6,10 @@
         "Wgsl",
         "xenofrost",
         "Zeroable"
-    ]
+    ],
+    "[rust]": {
+        "editor.defaultFormatter": "rust-lang.rust-analyzer",
+        "editor.formatOnSave": true,
+        "editor.formatOnSaveMode": "file"
+    }
 }

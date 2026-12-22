@@ -40,13 +40,19 @@ macro_rules! define_slot_key {
     };
 }
 
-use std::{cell::RefCell, collections::HashMap, marker::PhantomData, ops::{Deref, DerefMut, Index}, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    marker::PhantomData,
+    ops::{Deref, DerefMut, Index},
+    rc::Rc,
+};
 
 pub(crate) use include_str_from_project_path;
 
 pub struct Entry<T> {
     data: T,
-    index_handle: Rc<RefCell<Option<usize>>>
+    index_handle: Rc<RefCell<Option<usize>>>,
 }
 
 impl<T> Entry<T> {
@@ -79,14 +85,12 @@ impl<T> DerefMut for Entry<T> {
 }
 
 pub struct HandleVec<T> {
-    vector: Vec<Entry<T>>
+    vector: Vec<Entry<T>>,
 }
 
 impl<T> HandleVec<T> {
     pub fn new() -> Self {
-        Self {
-            vector: Vec::new()
-        }
+        Self { vector: Vec::new() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,7 +117,7 @@ impl<T> HandleVec<T> {
                 self.vector[index].set_index(Some(index));
             }
             removed.set_index(None);
-            return Some(removed.data)
+            return Some(removed.data);
         }
 
         println!("Attempting to remove object which has already been removed!");
@@ -122,7 +126,10 @@ impl<T> HandleVec<T> {
 
     pub fn push(&mut self, object: T) {
         let index = self.vector.len();
-        self.vector.push(Entry { data: object, index_handle: Rc::new(RefCell::new(Some(index))) });
+        self.vector.push(Entry {
+            data: object,
+            index_handle: Rc::new(RefCell::new(Some(index))),
+        });
     }
 }
 
@@ -134,7 +141,7 @@ impl<T> Index<usize> for HandleVec<T> {
     }
 }
 
-impl <'a, T> IntoIterator for &'a HandleVec<T> {
+impl<'a, T> IntoIterator for &'a HandleVec<T> {
     type Item = &'a Entry<T>;
 
     type IntoIter = std::slice::Iter<'a, Entry<T>>;
@@ -144,7 +151,7 @@ impl <'a, T> IntoIterator for &'a HandleVec<T> {
     }
 }
 
-impl <'a, T> IntoIterator for &'a mut HandleVec<T> {
+impl<'a, T> IntoIterator for &'a mut HandleVec<T> {
     type Item = &'a mut Entry<T>;
 
     type IntoIter = std::slice::IterMut<'a, Entry<T>>;
@@ -170,14 +177,20 @@ pub trait SlotKey: Copy + Eq {
 }
 
 enum Slot<T> {
-    Occupied { value: T, version: u32},
-    Vacant { next_free_index: Option<u32>, version: u32 }
+    Occupied {
+        value: T,
+        version: u32,
+    },
+    Vacant {
+        next_free_index: Option<u32>,
+        version: u32,
+    },
 }
 
 pub struct SlotMap<K: SlotKey, T> {
     slots: Vec<Slot<T>>,
     free_head: Option<u32>,
-    _marker: PhantomData<K>
+    _marker: PhantomData<K>,
 }
 
 impl<K: SlotKey, T> SlotMap<K, T> {
@@ -185,23 +198,25 @@ impl<K: SlotKey, T> SlotMap<K, T> {
         Self {
             slots: Vec::new(),
             free_head: None,
-            _marker: PhantomData
+            _marker: PhantomData,
         }
     }
 
     pub fn insert(&mut self, value: T) -> K {
         if let Some(index) = self.free_head {
             let (next_free_index, version) = match self.slots[index as usize] {
-                Slot::Vacant { next_free_index, version } => (next_free_index, version),
-                Slot::Occupied { .. } => unreachable!("Corrupted free list!")
+                Slot::Vacant {
+                    next_free_index,
+                    version,
+                } => (next_free_index, version),
+                Slot::Occupied { .. } => unreachable!("Corrupted free list!"),
             };
 
             self.free_head = next_free_index;
             self.slots[index as usize] = Slot::Occupied { value, version };
 
             K::new(index, version)
-        }
-        else {
+        } else {
             let index = self.slots.len() as u32;
             let version = 1;
             self.slots.push(Slot::Occupied { value, version });
@@ -213,14 +228,14 @@ impl<K: SlotKey, T> SlotMap<K, T> {
     pub fn get(&self, key: K) -> Option<&T> {
         match self.slots.get(key.index() as usize)? {
             Slot::Occupied { value, version } if *version == key.version() => Some(value),
-            _ => None
+            _ => None,
         }
     }
 
     pub fn get_mut(&mut self, key: K) -> Option<&mut T> {
         match self.slots.get_mut(key.index() as usize)? {
             Slot::Occupied { value, version } if *version == key.version() => Some(value),
-            _ => None
+            _ => None,
         }
     }
 
@@ -228,18 +243,24 @@ impl<K: SlotKey, T> SlotMap<K, T> {
         let slot = self.slots.get_mut(key.index() as usize)?;
 
         match slot {
-            Slot::Occupied { version, .. } if *version == key.version() => {},
-            _ => return None
+            Slot::Occupied { version, .. } if *version == key.version() => {}
+            _ => return None,
         };
 
         let next_version = key.version() + 1;
-        let old_slot = std::mem::replace(slot, Slot::Vacant { next_free_index: self.free_head, version: next_version });
+        let old_slot = std::mem::replace(
+            slot,
+            Slot::Vacant {
+                next_free_index: self.free_head,
+                version: next_version,
+            },
+        );
 
         self.free_head = Some(key.index());
 
         match old_slot {
             Slot::Occupied { value, .. } => Some(value),
-            Slot::Vacant { .. } => unreachable!()
+            Slot::Vacant { .. } => unreachable!(),
         }
     }
 
@@ -257,19 +278,19 @@ impl<K: SlotKey, T> SlotMap<K, T> {
 
 pub struct SecondarySlot<T> {
     value: T,
-    version: u32
+    version: u32,
 }
 
 pub struct SecondaryMap<K: SlotKey, T> {
     slots: Vec<Option<SecondarySlot<T>>>,
-    _marker: PhantomData<K>
+    _marker: PhantomData<K>,
 }
 
 impl<K: SlotKey, T> SecondaryMap<K, T> {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
-            _marker: PhantomData
+            _marker: PhantomData,
         }
     }
 
@@ -281,26 +302,26 @@ impl<K: SlotKey, T> SecondaryMap<K, T> {
 
         let new_slot = SecondarySlot {
             value,
-            version: key.version()
+            version: key.version(),
         };
 
         match self.slots[key.index() as usize].replace(new_slot) {
             Some(old) if key.version() == old.version => Some(old.value),
-            _ => None
+            _ => None,
         }
     }
 
     pub fn get(&self, key: K) -> Option<&T> {
         match self.slots.get(key.index() as usize)? {
             Some(slot) if key.version() == slot.version => Some(&slot.value),
-            _ => None
+            _ => None,
         }
     }
 
     pub fn get_mut(&mut self, key: K) -> Option<&mut T> {
         match self.slots.get_mut(key.index() as usize)? {
             Some(slot) if key.version() == slot.version => Some(&mut slot.value),
-            _ => None
+            _ => None,
         }
     }
 
@@ -310,14 +331,14 @@ impl<K: SlotKey, T> SecondaryMap<K, T> {
         match slot_option {
             Some(slot) if key.version() == slot.version => {
                 slot_option.take().map(|slot| slot.value)
-            },
-            _ => None
+            }
+            _ => None,
         }
     }
 
     pub fn retain<F>(&mut self, mut f: F)
     where
-        F: FnMut(K, &mut T) -> bool 
+        F: FnMut(K, &mut T) -> bool,
     {
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if let Some(entry) = slot {
@@ -333,14 +354,14 @@ impl<K: SlotKey, T> SecondaryMap<K, T> {
 
 pub struct SparseSecondaryMap<K: SlotKey, T> {
     sparse_lookup_map: HashMap<u32, SecondarySlot<T>>,
-    _marker: PhantomData<K>
+    _marker: PhantomData<K>,
 }
 
 impl<K: SlotKey, T> SparseSecondaryMap<K, T> {
     pub fn new() -> Self {
         Self {
             sparse_lookup_map: HashMap::new(),
-            _marker: PhantomData
+            _marker: PhantomData,
         }
     }
 
@@ -349,43 +370,49 @@ impl<K: SlotKey, T> SparseSecondaryMap<K, T> {
             std::collections::hash_map::Entry::Vacant(vacant_entry) => {
                 vacant_entry.insert(SecondarySlot {
                     value,
-                    version: key.version()
+                    version: key.version(),
                 });
                 None
-            },
+            }
             std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
                 let slot = occupied_entry.get_mut();
                 if slot.version == key.version() {
                     Some(std::mem::replace(&mut slot.value, value))
-                }
-                else if slot.version < key.version() {
+                } else if slot.version < key.version() {
                     *slot = SecondarySlot {
                         value,
-                        version: key.version()
+                        version: key.version(),
                     };
                     None
-                }
-                else {
+                } else {
                     None
                 }
-            },
+            }
         }
     }
 
     pub fn get(&self, key: K) -> Option<&T> {
-        self.sparse_lookup_map.get(&key.index()).filter(|slot| slot.version == key.version()).map(|slot| &slot.value)
+        self.sparse_lookup_map
+            .get(&key.index())
+            .filter(|slot| slot.version == key.version())
+            .map(|slot| &slot.value)
     }
 
     pub fn get_mut(&mut self, key: K) -> Option<&mut T> {
-        self.sparse_lookup_map.get_mut(&key.index()).filter(|slot| slot.version == key.version()).map(|slot| &mut slot.value)
+        self.sparse_lookup_map
+            .get_mut(&key.index())
+            .filter(|slot| slot.version == key.version())
+            .map(|slot| &mut slot.value)
     }
 
     pub fn remove(&mut self, key: K) -> Option<T> {
         match self.sparse_lookup_map.entry(key.index()) {
-            std::collections::hash_map::Entry::Occupied(occupied_entry) if occupied_entry.get().version == key.version() => {
+            std::collections::hash_map::Entry::Occupied(occupied_entry)
+                if occupied_entry.get().version == key.version() =>
+            {
                 Some(occupied_entry.remove().value)
-            },
-            _ => None
+            }
+            _ => None,
         }
     }
 
@@ -396,7 +423,6 @@ impl<K: SlotKey, T> SparseSecondaryMap<K, T> {
         });
     }
 }
-
 
 pub fn convert_seconds_to_frames(seconds: f32) -> u32 {
     let frames = seconds * 60.0;
@@ -418,7 +444,7 @@ impl Timer {
     pub fn create_timer_from_update_frames(frames: u32) -> Self {
         Self {
             count: 0,
-            expire_time: frames
+            expire_time: frames,
         }
     }
 

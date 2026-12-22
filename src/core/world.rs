@@ -2,7 +2,10 @@ use std::{cmp::min, rc::Rc};
 
 use glam::Vec2;
 
-use crate::core::{math::{Transform2d, bounding2d::Polygon2d}, utilities::{self, Timer}};
+use crate::core::{
+    math::{Transform2d, bounding2d::Polygon2d},
+    utilities::{self, Timer},
+};
 
 pub mod camera;
 
@@ -15,7 +18,7 @@ impl AnimationFrame2d {
     pub fn new_from_frames(time_to_next_frame: u32, texture_coordinates: Vec2) -> Self {
         Self {
             time_to_next_frame,
-            texture_coordinates
+            texture_coordinates,
         }
     }
 
@@ -30,13 +33,13 @@ impl AnimationFrame2d {
 }
 
 pub struct Animation2d {
-    animation_frame_list: Vec<AnimationFrame2d>
+    animation_frame_list: Vec<AnimationFrame2d>,
 }
 
 impl Animation2d {
     pub fn new() -> Self {
         Self {
-            animation_frame_list: Vec::new()
+            animation_frame_list: Vec::new(),
         }
     }
 
@@ -49,7 +52,7 @@ pub struct AnimationObject2d {
     pub transform2d: Transform2d,
     current_index: u32,
     animation_timer: Timer,
-    animation: Rc<Animation2d>
+    animation: Rc<Animation2d>,
 }
 
 impl AnimationObject2d {
@@ -60,12 +63,15 @@ impl AnimationObject2d {
             transform2d,
             current_index: 0,
             animation_timer,
-            animation
+            animation,
         }
     }
 
     pub fn get_texture_coords_for_current_frame(&self) -> Vec2 {
-        let index = min(self.animation.animation_frame_list.len() - 1, self.current_index as usize);
+        let index = min(
+            self.animation.animation_frame_list.len() - 1,
+            self.current_index as usize,
+        );
         self.animation.animation_frame_list[index].get_texture_coords()
     }
 
@@ -73,14 +79,16 @@ impl AnimationObject2d {
         if !self.is_animation_complete() {
             if self.animation_timer.is_timer_expired() {
                 self.current_index += 1;
-                
+
                 if self.current_index < self.animation.animation_frame_list.len() as u32 {
-                    let next_timer_time_frames = self.animation.animation_frame_list[self.current_index as usize].time_to_next_frame;
-                    self.animation_timer.set_expire_time_from_frames(next_timer_time_frames);
+                    let next_timer_time_frames = self.animation.animation_frame_list
+                        [self.current_index as usize]
+                        .time_to_next_frame;
+                    self.animation_timer
+                        .set_expire_time_from_frames(next_timer_time_frames);
                     self.animation_timer.initialize_timer();
                 }
-            }
-            else {
+            } else {
                 self.animation_timer.run();
             }
         }

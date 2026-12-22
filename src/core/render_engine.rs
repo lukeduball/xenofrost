@@ -1,8 +1,8 @@
 use std::{ops::Range, sync::Arc};
 
+use crate::core::render_engine::texture::TextureId;
 use mesh::Mesh;
 use winit::window::Window;
-use crate::core::render_engine::texture::TextureId;
 
 pub mod buffer;
 pub mod gui;
@@ -12,9 +12,8 @@ pub mod render_camera;
 pub mod texture;
 
 pub fn create_command_encoder(device: &wgpu::Device, label: &str) -> wgpu::CommandEncoder {
-    let command_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some(label)
-    });
+    let command_encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
 
     command_encoder
 }
@@ -30,46 +29,57 @@ pub struct RenderEngine {
     pub window_logical_width: f32,
     pub window_logical_height: f32,
     pub aspect_ratio: f32,
-    texture_map: Vec<wgpu::BindGroup>
+    texture_map: Vec<wgpu::BindGroup>,
 }
 
 impl RenderEngine {
-    pub async fn new(window: Arc<Window>, width: u32, height: u32, scale_factor: f32) -> RenderEngine {
+    pub async fn new(
+        window: Arc<Window>,
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+    ) -> RenderEngine {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            #[cfg(not(target_arch="wasm32"))]
+            #[cfg(not(target_arch = "wasm32"))]
             backends: wgpu::Backends::PRIMARY,
-            #[cfg(target_arch="wasm32")]
+            #[cfg(target_arch = "wasm32")]
             backends: wgpu::Backends::GL,
             ..Default::default()
         });
 
         let surface = instance.create_surface(window).unwrap();
 
-        let adapter = instance.request_adapter(
-            &wgpu::RequestAdapterOptions {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
-            },
-        ).await.unwrap();
+            })
+            .await
+            .unwrap();
 
-        let (device, queue) = adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::empty(),
-                required_limits: if cfg!(target_arch = "wasm32") {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::default()
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    required_features: wgpu::Features::empty(),
+                    required_limits: if cfg!(target_arch = "wasm32") {
+                        wgpu::Limits::downlevel_webgl2_defaults()
+                    } else {
+                        wgpu::Limits::default()
+                    },
+                    label: None,
+                    ..Default::default()
                 },
-                label: None,
-                ..Default::default()
-            }, 
-            None,
-        ).await.unwrap();
+                None,
+            )
+            .await
+            .unwrap();
 
         let surface_caps = surface.get_capabilities(&adapter);
 
-        let surface_format = surface_caps.formats.iter()
+        let surface_format = surface_caps
+            .formats
+            .iter()
             .find(|f| f.is_srgb())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
@@ -100,27 +110,31 @@ impl RenderEngine {
             window_logical_width: width as f32 / scale_factor,
             window_logical_height: height as f32 / scale_factor,
             aspect_ratio,
-            texture_map: Vec::new()
+            texture_map: Vec::new(),
         }
     }
 
     pub fn successful_render(&mut self, render_result: Result<(), wgpu::SurfaceError>) -> bool {
-        match render_result
-        {
-            Ok(_) => {},
+        match render_result {
+            Ok(_) => {}
             Err(wgpu::SurfaceError::Lost) => {
                 self.recover_window();
-            },
+            }
             Err(wgpu::SurfaceError::OutOfMemory) => return false,
             Err(e) => eprintln!("{:?}", e),
         }
 
-        return true
+        return true;
     }
 
-    pub fn render_frame_setup<'a>(&self, encoder: &'a mut wgpu::CommandEncoder) -> Result<(wgpu::RenderPass<'a>, wgpu::SurfaceTexture), wgpu::SurfaceError> {
+    pub fn render_frame_setup<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+    ) -> Result<(wgpu::RenderPass<'a>, wgpu::SurfaceTexture), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
 
         let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Render Pass"),
@@ -145,7 +159,11 @@ impl RenderEngine {
         Ok((render_pass, output))
     }
 
-    pub fn render_frame_present(&self, output: wgpu::SurfaceTexture, encoder: wgpu::CommandEncoder) {
+    pub fn render_frame_present(
+        &self,
+        output: wgpu::SurfaceTexture,
+        encoder: wgpu::CommandEncoder,
+    ) {
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present();
     }
@@ -179,29 +197,40 @@ impl RenderEngine {
 
 pub trait DrawMesh<'a> {
     fn draw_mesh(&mut self, mesh: &'a Mesh, camera_bind_group: &'a wgpu::BindGroup);
-    fn draw_mesh_instanced(&mut self, mesh: &'a Mesh, instances: Range<u32>, camera_bind_group: &'a wgpu::BindGroup);
+    fn draw_mesh_instanced(
+        &mut self,
+        mesh: &'a Mesh,
+        instances: Range<u32>,
+        camera_bind_group: &'a wgpu::BindGroup,
+    );
     fn draw_mesh_no_camera(&mut self, mesh: &'a Mesh);
     fn draw_mesh_instanced_no_camera(&mut self, mesh: &'a Mesh, instances: Range<u32>);
 }
 
-impl<'a,'b> DrawMesh<'b> for wgpu::RenderPass<'a> 
-where 'b: 'a,
+impl<'a, 'b> DrawMesh<'b> for wgpu::RenderPass<'a>
+where
+    'b: 'a,
 {
-    fn draw_mesh_instanced(&mut self, mesh: &'a Mesh, instances: Range<u32>, camera_bind_group: &'a wgpu::BindGroup) {
+    fn draw_mesh_instanced(
+        &mut self,
+        mesh: &'a Mesh,
+        instances: Range<u32>,
+        camera_bind_group: &'a wgpu::BindGroup,
+    ) {
         self.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
         self.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         self.set_bind_group(0, &camera_bind_group, &[]);
         self.draw_indexed(0..mesh.num_elements, 0, instances);
     }
-    
+
     fn draw_mesh(&mut self, mesh: &'b Mesh, camera_bind_group: &'b wgpu::BindGroup) {
         self.draw_mesh_instanced(mesh, 0..1, camera_bind_group);
     }
-    
+
     fn draw_mesh_no_camera(&mut self, mesh: &'b Mesh) {
         self.draw_mesh_instanced_no_camera(mesh, 0..1);
     }
-    
+
     fn draw_mesh_instanced_no_camera(&mut self, mesh: &'b Mesh, instances: Range<u32>) {
         self.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
         self.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint16);

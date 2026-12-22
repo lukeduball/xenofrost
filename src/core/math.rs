@@ -6,12 +6,16 @@ pub use glam::*;
 pub struct Transform2d {
     translation: Vec2,
     rotation: f32,
-    scale: Vec2
+    scale: Vec2,
 }
 
 impl Transform2d {
     pub fn new(translation: Vec2, rotation: f32, scale: Vec2) -> Self {
-        Transform2d { translation, rotation, scale }
+        Transform2d {
+            translation,
+            rotation,
+            scale,
+        }
     }
 
     pub fn rotate(&mut self, rotation_offset: f32) {

@@ -4,20 +4,31 @@ use glam::{Mat3, Vec2, Vec3};
 pub struct Intersection2dResult {
     pub collision: bool,
     pub normal: Vec2,
-    pub penetration_val: f32
+    pub penetration_val: f32,
 }
 
 impl Intersection2dResult {
     fn new() -> Self {
-        Intersection2dResult { collision: false, normal: Vec2::zeroed(), penetration_val: f32::MAX }
+        Intersection2dResult {
+            collision: false,
+            normal: Vec2::zeroed(),
+            penetration_val: f32::MAX,
+        }
     }
 }
 
-fn find_separating_axis(poly1_vertices: &Vec<Vec2>, poly1_normals: &Vec<Vec2>, poly1_center: &Vec2, poly2_vertices: &Vec<Vec2>, poly2_normals: &Vec<Vec2>, poly2_center: &Vec2) -> Intersection2dResult {
+fn find_separating_axis(
+    poly1_vertices: &Vec<Vec2>,
+    poly1_normals: &Vec<Vec2>,
+    poly1_center: &Vec2,
+    poly2_vertices: &Vec<Vec2>,
+    poly2_normals: &Vec<Vec2>,
+    poly2_center: &Vec2,
+) -> Intersection2dResult {
     let mut intersection_result = Intersection2dResult::new();
 
     let center_vector = poly2_center - poly1_center;
-    
+
     let box_normals_list = [poly1_normals, poly2_normals];
     //Loop through the set of normals belonging to each box
     for box_normals in box_normals_list {
@@ -30,7 +41,7 @@ fn find_separating_axis(poly1_vertices: &Vec<Vec2>, poly1_normals: &Vec<Vec2>, p
                 b1_max = b1_max.max(projection);
                 b1_min = b1_min.min(projection);
             }
-            
+
             let mut b2_max = f32::MIN;
             let mut b2_min = f32::MAX;
             for poly2_vertex in poly2_vertices {
@@ -48,16 +59,13 @@ fn find_separating_axis(poly1_vertices: &Vec<Vec2>, poly1_normals: &Vec<Vec2>, p
                     intersection_result.penetration_val = penetration;
                     if center_vector.dot(*normal) < 0.0 {
                         intersection_result.normal = normal.clone();
-                    }
-                    else {
+                    } else {
                         intersection_result.normal = -normal.clone();
                     }
-                    
                 }
-            }
-            else {
+            } else {
                 intersection_result.collision = false;
-                return intersection_result
+                return intersection_result;
             }
         }
     }
@@ -69,7 +77,7 @@ fn find_separating_axis(poly1_vertices: &Vec<Vec2>, poly1_normals: &Vec<Vec2>, p
 fn calculate_normals_of_box2d(box_vertices: &[Vec2; 4]) -> [Vec2; 2] {
     [
         (box_vertices[0] - box_vertices[1]).perp().normalize(),
-        (box_vertices[1] - box_vertices[2]).perp().normalize()
+        (box_vertices[1] - box_vertices[2]).perp().normalize(),
     ]
 }
 
@@ -78,11 +86,16 @@ pub struct Polygon2d {
     pub points: Vec<Vec2>,
     center: Vec2,
     normals: Vec<Vec2>,
-    pub debug_color: Vec3
+    pub debug_color: Vec3,
 }
 
 impl Polygon2d {
-    pub fn new(non_transformed_points: Vec<Vec2>, translation: Vec2, rotation: f32, debug_color: Vec3) -> Self {
+    pub fn new(
+        non_transformed_points: Vec<Vec2>,
+        translation: Vec2,
+        rotation: f32,
+        debug_color: Vec3,
+    ) -> Self {
         let points = Self::get_transformed_points(&non_transformed_points, translation, rotation);
         let normals = Self::calculate_normals(&points);
         let center = Self::calculate_center(&points);
@@ -91,20 +104,25 @@ impl Polygon2d {
             points,
             center,
             normals,
-            debug_color
+            debug_color,
         }
     }
 
     pub fn set_translation_rotation(&mut self, translation: Vec2, rotation: f32) {
-        self.points = Self::get_transformed_points(&self.non_transformed_points, translation, rotation);
+        self.points =
+            Self::get_transformed_points(&self.non_transformed_points, translation, rotation);
         self.normals = Self::calculate_normals(&self.points);
         self.center = Self::calculate_center(&self.points);
     }
 
-    fn get_transformed_points(non_transformed_points: &Vec<Vec2>, translation: Vec2, rotation: f32) -> Vec<Vec2> {
+    fn get_transformed_points(
+        non_transformed_points: &Vec<Vec2>,
+        translation: Vec2,
+        rotation: f32,
+    ) -> Vec<Vec2> {
         let mut points = Vec::new();
         points.resize(non_transformed_points.len(), Vec2::new(0.0, 0.0));
-        
+
         let translation_matrix = Mat3::from_translation(translation);
         let rotation_matrix = Mat3::from_angle(rotation.to_radians());
         let combined_matrix = translation_matrix * rotation_matrix;
@@ -127,7 +145,9 @@ impl Polygon2d {
         let mut normals = Vec::new();
 
         for i in 0..points.len() {
-            let normal = (points[(i+1)%points.len()] - points[i]).perp().normalize();
+            let normal = (points[(i + 1) % points.len()] - points[i])
+                .perp()
+                .normalize();
             normals.push(normal);
         }
 
@@ -135,7 +155,14 @@ impl Polygon2d {
     }
 
     pub fn get_intersection_result(&self, other_polygon2d: &Polygon2d) -> Intersection2dResult {
-        let separating_axis_result = find_separating_axis(&self.points, &self.normals, &self.center, &other_polygon2d.points, &other_polygon2d.normals, &other_polygon2d.center);
+        let separating_axis_result = find_separating_axis(
+            &self.points,
+            &self.normals,
+            &self.center,
+            &other_polygon2d.points,
+            &other_polygon2d.normals,
+            &other_polygon2d.center,
+        );
         separating_axis_result
     }
 }
@@ -143,7 +170,7 @@ impl Polygon2d {
 pub struct Obb2d {
     pub center: Vec2,
     pub half_size: Vec2,
-    pub rotation: f32
+    pub rotation: f32,
 }
 
 impl Obb2d {
@@ -151,7 +178,7 @@ impl Obb2d {
         Self {
             center,
             half_size,
-            rotation
+            rotation,
         }
     }
 
@@ -159,12 +186,12 @@ impl Obb2d {
         let translation_matrix = Mat3::from_translation(self.center);
         let rotation_matrix = Mat3::from_angle(self.rotation.to_radians());
         let combined_matrix = translation_matrix * rotation_matrix;
-        
+
         [
             combined_matrix.transform_point2(Vec2::new(-self.half_size.x, -self.half_size.y)),
             combined_matrix.transform_point2(Vec2::new(-self.half_size.x, self.half_size.y)),
             combined_matrix.transform_point2(Vec2::new(self.half_size.x, self.half_size.y)),
-            combined_matrix.transform_point2(Vec2::new(self.half_size.x, -self.half_size.y))
+            combined_matrix.transform_point2(Vec2::new(self.half_size.x, -self.half_size.y)),
         ]
     }
 
@@ -174,7 +201,14 @@ impl Obb2d {
         let other_vertices = other_obb2d.calculate_vertices();
         let other_normals = calculate_normals_of_box2d(&other_vertices);
 
-        let separating_axis_result = find_separating_axis(&vertices.to_vec(), &normals.to_vec(), &self.center, &other_vertices.to_vec(), &other_normals.to_vec(), &other_obb2d.center);
+        let separating_axis_result = find_separating_axis(
+            &vertices.to_vec(),
+            &normals.to_vec(),
+            &self.center,
+            &other_vertices.to_vec(),
+            &other_normals.to_vec(),
+            &other_obb2d.center,
+        );
         separating_axis_result
     }
 }
@@ -183,7 +217,7 @@ impl Obb2d {
 mod bounding2d_tests {
     use glam::Vec2;
 
-    use super::{Obb2d};
+    use super::Obb2d;
 
     #[test]
     fn obb2d_intersects_test() {
@@ -233,8 +267,8 @@ mod bounding2d_tests {
         assert_eq!(box18.get_intersection_result(&box2).collision, true);
         assert_eq!(box4.get_intersection_result(&box10).collision, true);
         assert_eq!(box7.get_intersection_result(&box16).collision, true);
-        
-        assert_eq!(box2.get_intersection_result(&box4).collision, false);        
+
+        assert_eq!(box2.get_intersection_result(&box4).collision, false);
         assert_eq!(box6.get_intersection_result(&box21).collision, false);
         assert_eq!(box14.get_intersection_result(&box10).collision, false);
         assert_eq!(box3.get_intersection_result(&box2).collision, false);
