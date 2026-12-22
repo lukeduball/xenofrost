@@ -3,7 +3,7 @@ use wgpu::vertex_attr_array;
 
 use crate::{
     core::{
-        input_manager::InputManager,
+        input_manager::{InputManager, KeyCode},
         render_engine::{
             RenderEngine,
             buffer::VecBuffer,
@@ -88,6 +88,17 @@ pub struct TextCache {
 pub enum GuiEvent {
     HoverEnter,
     HoverExit,
+    MouseClick {
+        mouse_button: KeyCode,
+    },
+    MouseDown {
+        logical_mouse_coordinates: Vec2,
+        mouse_button: KeyCode,
+    },
+    MouseRelease {
+        logical_mouse_coordinates: Vec2,
+        mouse_button: KeyCode,
+    },
 }
 
 struct GuiPendingEvent {
@@ -367,13 +378,17 @@ pub struct GuiNode {
 }
 
 struct MousePointerState {
+    /// Captures the node that the mouse is currently over
     captured_node: Option<GuiNodeId>,
+    /// Captures the node that was activated by a press
+    active_node: Option<GuiNodeId>,
 }
 
 impl MousePointerState {
     fn new() -> Self {
         Self {
             captured_node: None,
+            active_node: None,
         }
     }
 }
@@ -447,6 +462,78 @@ impl GuiManager {
             }
 
             self.mouse_pointer_state.captured_node = None;
+        }
+
+        if let Some(captured_node_key) = self.mouse_pointer_state.captured_node {
+            let left_mouse_key_state = input_handler.get_key_state("left_mouse").unwrap();
+            if left_mouse_key_state.get_is_down() {
+                self.mouse_pointer_state.active_node = Some(captured_node_key);
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_id: captured_node_key,
+                    event: GuiEvent::MouseDown {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseLeft,
+                    },
+                });
+            }
+
+            if left_mouse_key_state.get_was_released() {
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_id: captured_node_key,
+                    event: GuiEvent::MouseRelease {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseLeft,
+                    },
+                });
+
+                if let Some(active_node_id) = self.mouse_pointer_state.active_node {
+                    if active_node_id == captured_node_key {
+                        pending_gui_event_list.push(GuiPendingEvent {
+                            node_id: captured_node_key,
+                            event: GuiEvent::MouseClick {
+                                mouse_button: KeyCode::MouseLeft,
+                            },
+                        });
+                    }
+
+                    self.mouse_pointer_state.active_node = None;
+                }
+            }
+
+            let right_mouse_key_state = input_handler.get_key_state("right_mouse").unwrap();
+            if right_mouse_key_state.get_is_down() {
+                self.mouse_pointer_state.active_node = Some(captured_node_key);
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_id: captured_node_key,
+                    event: GuiEvent::MouseDown {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseRight,
+                    },
+                });
+            }
+
+            if right_mouse_key_state.get_was_released() {
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_id: captured_node_key,
+                    event: GuiEvent::MouseRelease {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseRight,
+                    },
+                });
+
+                if let Some(active_node_id) = self.mouse_pointer_state.active_node {
+                    if active_node_id == captured_node_key {
+                        pending_gui_event_list.push(GuiPendingEvent {
+                            node_id: captured_node_key,
+                            event: GuiEvent::MouseClick {
+                                mouse_button: KeyCode::MouseRight,
+                            },
+                        });
+                    }
+
+                    self.mouse_pointer_state.active_node = None;
+                }
+            }
         }
 
         for pending_gui_event in pending_gui_event_list.drain(..) {

@@ -168,7 +168,7 @@ impl InputManager {
     }
 }
 
-#[derive(Eq, PartialEq, Hash, Clone)]
+#[derive(Eq, PartialEq, Hash, Clone, Copy)]
 pub enum KeyCode {
     Unidentified(u32),
     /// <kbd>`</kbd> on a US keyboard. This is also called a backtick or grave.
