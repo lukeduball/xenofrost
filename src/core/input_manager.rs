@@ -70,11 +70,16 @@ pub struct InputManager {
 
 impl InputManager {
     pub fn new() -> InputManager {
-        Self {
+        let mut input_manager = Self {
             key_binding: HashMap::new(),
             key_state: HashMap::new(),
             mouse: Mouse::new()
-        }
+        };
+
+        input_manager.register_key_binding("left_mouse", KeyCode::MouseLeft);
+        input_manager.register_key_binding("right_mouse", KeyCode::MouseRight);
+
+        input_manager
     }
 
     pub fn register_key_binding(&mut self, key_identifier: &'static str, key_code: KeyCode) {

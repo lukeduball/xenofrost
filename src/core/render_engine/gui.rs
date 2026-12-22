@@ -69,6 +69,17 @@ pub struct TextCache {
     pub text_bounds: Vec2
 }
 
+#[derive(Copy, Clone)]
+pub enum GuiEvent {
+    HoverEnter,
+    HoverExit,
+}
+
+struct GuiPendingEvent {
+    node_id: GuiNodeId,
+    event: GuiEvent
+}
+
 pub struct GuiContextSecondaryMaps {
     gui_rects: SecondaryMap<GuiNodeId, GuiRect>,
     pub text_cache: SparseSecondaryMap<GuiNodeId, TextCache>
@@ -83,9 +94,12 @@ impl GuiContextSecondaryMaps {
     }
 }
 
+type GuiEventCallbackFn = Box<dyn FnMut(GuiEvent, GuiNodeId, &mut SlotMap<GuiNodeId, GuiNode>, &mut GuiContextSecondaryMaps)>;
+
 pub struct GuiContext {
     pub nodes: SlotMap<GuiNodeId, GuiNode>,
     pub secondary_maps: GuiContextSecondaryMaps,
+    pub event_handler_callback: SparseSecondaryMap<GuiNodeId, GuiEventCallbackFn>,
     pub font_metrics: Vec<FontSpecification>
 }
 
@@ -94,6 +108,7 @@ impl GuiContext {
         Self {
             nodes: SlotMap::new(),
             secondary_maps: GuiContextSecondaryMaps::new(),
+            event_handler_callback: SparseSecondaryMap::new(),
             font_metrics: Vec::new()
         }
     }
@@ -296,8 +311,6 @@ impl GuiTree {
 pub enum HitType {
     #[default]
     Ignore,
-    /// Hit event is propagates up the chain to the parent node
-    Propagate,
     /// Hit event is consumed by this node
     Consume
 }
@@ -312,9 +325,22 @@ pub struct GuiNode {
     pub measure_arrange_dirty: bool
 }
 
+struct MousePointerState {
+    captured_node: Option<GuiNodeId>
+}
+
+impl MousePointerState {
+    fn new() -> Self {
+        Self {
+            captured_node: None
+        }
+    }
+}
+
 pub struct GuiManager {
     pub gui_context: GuiContext,
     pub gui_trees: GuiTrees,
+    mouse_pointer_state: MousePointerState,
     pub logical_window_size: Vec2,
     pub screen_resized: bool
 }
@@ -324,6 +350,7 @@ impl GuiManager {
         Self {
             gui_context: GuiContext::new(),
             gui_trees: GuiTrees::new(),
+            mouse_pointer_state: MousePointerState::new(),
             logical_window_size,
             screen_resized: false
         }
@@ -336,6 +363,8 @@ impl GuiManager {
 
     pub fn update(&mut self, input_handler: &InputManager) {
         let mut mouse_event_captured = false;
+
+        let mut pending_gui_event_list = Vec::new();
 
         for &gui_tree_key in &self.gui_trees.draw_order {
             if let Some(gui_tree) = self.gui_trees.trees.get_mut(gui_tree_key) {
@@ -350,24 +379,49 @@ impl GuiManager {
                 Self::compute_layout(gui_tree, &mut self.gui_context, self.logical_window_size.x, self.logical_window_size.y, self.screen_resized);
 
                 if !mouse_event_captured {
-                    mouse_event_captured = Self::get_mouse_event_captured(gui_tree, &self.gui_context.nodes, &self.gui_context.secondary_maps, input_handler);
+                    mouse_event_captured = Self::get_mouse_event_captured(gui_tree, &self.gui_context.nodes, &self.gui_context.secondary_maps, &mut self.mouse_pointer_state, &mut pending_gui_event_list, input_handler);
                 }
             } 
         }
 
+        if !mouse_event_captured {
+            if let Some(captured_node_key) = self.mouse_pointer_state.captured_node {
+                pending_gui_event_list.push(GuiPendingEvent { node_id: captured_node_key, event: GuiEvent::HoverExit });
+            }
+
+            self.mouse_pointer_state.captured_node = None;
+        }
+
+        for pending_gui_event in pending_gui_event_list.drain(..) {
+            if let Some(callback) = self.gui_context.event_handler_callback.get_mut(pending_gui_event.node_id) {
+                callback(pending_gui_event.event, pending_gui_event.node_id, &mut self.gui_context.nodes, &mut self.gui_context.secondary_maps);
+            }
+        }      
+
         self.screen_resized = false;
     }
 
-    fn get_mouse_event_captured(gui_tree: &GuiTree, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &GuiContextSecondaryMaps, input_handler: &InputManager) -> bool {
+    fn get_mouse_event_captured(gui_tree: &GuiTree, nodes: &SlotMap<GuiNodeId, GuiNode>, secondary_maps: &GuiContextSecondaryMaps, mouse_pointer_state: &mut MousePointerState, pending_event_list: &mut Vec<GuiPendingEvent>, input_handler: &InputManager) -> bool {
         for &key in gui_tree.order_cache.iter().rev() {
             if let Some(node) = nodes.get(key) {
                 match node.hit_type {
                     HitType::Ignore => {},
-                    HitType::Propagate | HitType::Consume => {
+                    HitType::Consume => {
                         if let Some(rect) = secondary_maps.gui_rects.get(key) {
                             if rect.contains_mouse(input_handler.get_mouse_logical()) {
-                                println!("Hit Node {}", key.index);
-                                return true
+                                if let Some(captured_node_key) = mouse_pointer_state.captured_node {
+                                    if captured_node_key != key {
+                                        pending_event_list.push(GuiPendingEvent { node_id: captured_node_key, event: GuiEvent::HoverExit });
+
+                                        pending_event_list.push(GuiPendingEvent { node_id: key, event: GuiEvent::HoverEnter });
+                                        mouse_pointer_state.captured_node = Some(key);
+                                    }
+                                }
+                                else {
+                                    pending_event_list.push(GuiPendingEvent { node_id: key, event: GuiEvent::HoverEnter });
+                                    mouse_pointer_state.captured_node = Some(key);
+                                }
+                                return true;
                             }
                         }
                     },
