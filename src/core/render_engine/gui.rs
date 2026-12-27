@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use glam::{Vec2, Vec4, Vec4Swizzles};
 use wgpu::vertex_attr_array;
 
@@ -20,6 +22,7 @@ use crate::{
 };
 
 pub mod font_renderer;
+pub mod widgets;
 
 define_slot_key! {
     pub struct GuiTreeId;
@@ -67,9 +70,10 @@ pub struct ImageProperties {
 }
 
 pub enum Widget {
+    Button,
     Container,
-    Label(LabelProperties),
     Image(ImageProperties),
+    Label(LabelProperties),
 }
 
 pub struct ShapedGlyph {
@@ -102,13 +106,40 @@ pub enum GuiEvent {
 }
 
 struct GuiPendingEvent {
-    node_id: GuiNodeId,
+    node_tree_pair: GuiTreeNodeIdPair,
     event: GuiEvent,
+}
+
+#[derive(Copy, Clone, Default)]
+pub struct GuiStyleAttributeModifiers {
+    pub fill_color: Option<Vec4>,
+    pub border_color: Option<Vec4>,
+    pub border_width: Option<f32>,
+    pub corner_radii: Option<Vec4>,
+}
+
+#[derive(Copy, Clone, Default)]
+pub struct ButtonStyle {
+    pub normal_style: GuiStyleAttributes,
+    pub hovered_style: Option<GuiStyleAttributeModifiers>,
+    pub pressed_style: Option<GuiStyleAttributeModifiers>,
+    pub disabled_style: Option<GuiStyleAttributeModifiers>,
+}
+
+#[derive(Copy, Clone, Default, Eq, PartialEq)]
+pub enum ButtonState {
+    #[default]
+    Normal,
+    Hovered,
+    Pressed,
+    Disabled,
 }
 
 pub struct GuiContextSecondaryMaps {
     gui_rects: SecondaryMap<GuiNodeId, GuiRect>,
     pub text_cache: SparseSecondaryMap<GuiNodeId, TextCache>,
+    pub button_states: SparseSecondaryMap<GuiNodeId, ButtonState>,
+    pub button_styles: SparseSecondaryMap<GuiNodeId, ButtonStyle>,
 }
 
 impl GuiContextSecondaryMaps {
@@ -116,6 +147,8 @@ impl GuiContextSecondaryMaps {
         Self {
             gui_rects: SecondaryMap::new(),
             text_cache: SparseSecondaryMap::new(),
+            button_states: SparseSecondaryMap::new(),
+            button_styles: SparseSecondaryMap::new(),
         }
     }
 }
@@ -157,6 +190,7 @@ impl GuiTrees {
 
     pub fn create_tree(&mut self, root_key: GuiNodeId) -> GuiTreeId {
         let id = self.trees.insert(GuiTree::new(root_key));
+        self.trees.get_mut(id).unwrap().id = id;
         self.draw_order.push(id);
         id
     }
@@ -183,6 +217,7 @@ impl GuiTrees {
 }
 
 pub struct GuiTree {
+    id: GuiTreeId,
     root: GuiNodeId,
     order_cache: Vec<GuiNodeId>,
     order_dirty: bool,
@@ -192,6 +227,10 @@ pub struct GuiTree {
 impl GuiTree {
     pub fn new(root: GuiNodeId) -> Self {
         Self {
+            id: GuiTreeId {
+                index: 0,
+                version: 0,
+            },
             root,
             order_cache: Vec::new(),
             order_dirty: true,
@@ -377,18 +416,27 @@ pub struct GuiNode {
     pub measure_arrange_dirty: bool,
 }
 
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+struct GuiTreeNodeIdPair {
+    gui_tree_id: GuiTreeId,
+    gui_node_id: GuiNodeId,
+}
+
 struct MousePointerState {
     /// Captures the node that the mouse is currently over
-    captured_node: Option<GuiNodeId>,
-    /// Captures the node that was activated by a press
-    active_node: Option<GuiNodeId>,
+    hovered_node: Option<GuiTreeNodeIdPair>,
+    /// Captures the node that was activated by a left mouse button press
+    left_pressed_node: Option<GuiTreeNodeIdPair>,
+    /// Captures the node that was activated by a right mouse button press
+    right_pressed_node: Option<GuiTreeNodeIdPair>,
 }
 
 impl MousePointerState {
     fn new() -> Self {
         Self {
-            captured_node: None,
-            active_node: None,
+            hovered_node: None,
+            left_pressed_node: None,
+            right_pressed_node: None,
         }
     }
 }
@@ -454,22 +502,24 @@ impl GuiManager {
         }
 
         if !mouse_event_captured {
-            if let Some(captured_node_key) = self.mouse_pointer_state.captured_node {
+            if let Some(hovered_pair) = self.mouse_pointer_state.hovered_node {
                 pending_gui_event_list.push(GuiPendingEvent {
-                    node_id: captured_node_key,
+                    node_tree_pair: hovered_pair,
                     event: GuiEvent::HoverExit,
                 });
             }
 
-            self.mouse_pointer_state.captured_node = None;
+            self.mouse_pointer_state.hovered_node = None;
         }
 
-        if let Some(captured_node_key) = self.mouse_pointer_state.captured_node {
-            let left_mouse_key_state = input_handler.get_key_state("left_mouse").unwrap();
+        let left_mouse_key_state = input_handler.get_key_state("left_mouse").unwrap();
+        let right_mouse_key_state = input_handler.get_key_state("right_mouse").unwrap();
+
+        if let Some(hovered_pair) = self.mouse_pointer_state.hovered_node {
             if left_mouse_key_state.get_is_down() {
-                self.mouse_pointer_state.active_node = Some(captured_node_key);
+                self.mouse_pointer_state.left_pressed_node = Some(hovered_pair);
                 pending_gui_event_list.push(GuiPendingEvent {
-                    node_id: captured_node_key,
+                    node_tree_pair: hovered_pair,
                     event: GuiEvent::MouseDown {
                         logical_mouse_coordinates: input_handler.get_mouse_logical(),
                         mouse_button: KeyCode::MouseLeft,
@@ -478,33 +528,22 @@ impl GuiManager {
             }
 
             if left_mouse_key_state.get_was_released() {
-                pending_gui_event_list.push(GuiPendingEvent {
-                    node_id: captured_node_key,
-                    event: GuiEvent::MouseRelease {
-                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
-                        mouse_button: KeyCode::MouseLeft,
-                    },
-                });
-
-                if let Some(active_node_id) = self.mouse_pointer_state.active_node {
-                    if active_node_id == captured_node_key {
+                if let Some(left_pressed_pair) = self.mouse_pointer_state.left_pressed_node {
+                    if left_pressed_pair.gui_node_id == hovered_pair.gui_node_id {
                         pending_gui_event_list.push(GuiPendingEvent {
-                            node_id: captured_node_key,
+                            node_tree_pair: left_pressed_pair,
                             event: GuiEvent::MouseClick {
                                 mouse_button: KeyCode::MouseLeft,
                             },
                         });
                     }
-
-                    self.mouse_pointer_state.active_node = None;
                 }
             }
 
-            let right_mouse_key_state = input_handler.get_key_state("right_mouse").unwrap();
             if right_mouse_key_state.get_is_down() {
-                self.mouse_pointer_state.active_node = Some(captured_node_key);
+                self.mouse_pointer_state.right_pressed_node = Some(hovered_pair);
                 pending_gui_event_list.push(GuiPendingEvent {
-                    node_id: captured_node_key,
+                    node_tree_pair: hovered_pair,
                     event: GuiEvent::MouseDown {
                         logical_mouse_coordinates: input_handler.get_mouse_logical(),
                         mouse_button: KeyCode::MouseRight,
@@ -513,42 +552,67 @@ impl GuiManager {
             }
 
             if right_mouse_key_state.get_was_released() {
-                pending_gui_event_list.push(GuiPendingEvent {
-                    node_id: captured_node_key,
-                    event: GuiEvent::MouseRelease {
-                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
-                        mouse_button: KeyCode::MouseRight,
-                    },
-                });
-
-                if let Some(active_node_id) = self.mouse_pointer_state.active_node {
-                    if active_node_id == captured_node_key {
+                if let Some(right_pressed_node) = self.mouse_pointer_state.right_pressed_node {
+                    if right_pressed_node.gui_node_id == hovered_pair.gui_node_id {
                         pending_gui_event_list.push(GuiPendingEvent {
-                            node_id: captured_node_key,
+                            node_tree_pair: hovered_pair,
                             event: GuiEvent::MouseClick {
                                 mouse_button: KeyCode::MouseRight,
                             },
                         });
                     }
-
-                    self.mouse_pointer_state.active_node = None;
                 }
             }
         }
 
+        if left_mouse_key_state.get_was_released() {
+            if let Some(left_pressed_pair) = self.mouse_pointer_state.left_pressed_node {
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_tree_pair: left_pressed_pair,
+                    event: GuiEvent::MouseRelease {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseLeft,
+                    },
+                });
+            }
+
+            self.mouse_pointer_state.left_pressed_node = None;
+        }
+
+        if right_mouse_key_state.get_was_released() {
+            if let Some(right_pressed_pair) = self.mouse_pointer_state.right_pressed_node {
+                pending_gui_event_list.push(GuiPendingEvent {
+                    node_tree_pair: right_pressed_pair,
+                    event: GuiEvent::MouseRelease {
+                        logical_mouse_coordinates: input_handler.get_mouse_logical(),
+                        mouse_button: KeyCode::MouseRight,
+                    },
+                });
+            }
+
+            self.mouse_pointer_state.right_pressed_node = None;
+        }
+
+        let mut unique_nodes_with_events = HashSet::new();
         for pending_gui_event in pending_gui_event_list.drain(..) {
             if let Some(callback) = self
                 .gui_context
                 .event_handler_callback
-                .get_mut(pending_gui_event.node_id)
+                .get_mut(pending_gui_event.node_tree_pair.gui_node_id)
             {
                 callback(
                     pending_gui_event.event,
-                    pending_gui_event.node_id,
+                    pending_gui_event.node_tree_pair.gui_node_id,
                     &mut self.gui_context.nodes,
                     &mut self.gui_context.secondary_maps,
                 );
             }
+
+            unique_nodes_with_events.insert(pending_gui_event.node_tree_pair);
+        }
+
+        for tree_node_pair in unique_nodes_with_events.drain() {
+            self.update_node_visuals(tree_node_pair);
         }
 
         self.screen_resized = false;
@@ -569,25 +633,38 @@ impl GuiManager {
                     HitType::Consume => {
                         if let Some(rect) = secondary_maps.gui_rects.get(key) {
                             if rect.contains_mouse(input_handler.get_mouse_logical()) {
-                                if let Some(captured_node_key) = mouse_pointer_state.captured_node {
-                                    if captured_node_key != key {
+                                if let Some(hovered_pair) = mouse_pointer_state.hovered_node {
+                                    if hovered_pair.gui_node_id != key {
                                         pending_event_list.push(GuiPendingEvent {
-                                            node_id: captured_node_key,
+                                            node_tree_pair: hovered_pair,
                                             event: GuiEvent::HoverExit,
                                         });
 
                                         pending_event_list.push(GuiPendingEvent {
-                                            node_id: key,
+                                            node_tree_pair: GuiTreeNodeIdPair {
+                                                gui_tree_id: gui_tree.id,
+                                                gui_node_id: key,
+                                            },
                                             event: GuiEvent::HoverEnter,
                                         });
-                                        mouse_pointer_state.captured_node = Some(key);
+                                        mouse_pointer_state.hovered_node =
+                                            Some(GuiTreeNodeIdPair {
+                                                gui_tree_id: gui_tree.id,
+                                                gui_node_id: key,
+                                            });
                                     }
                                 } else {
                                     pending_event_list.push(GuiPendingEvent {
-                                        node_id: key,
+                                        node_tree_pair: GuiTreeNodeIdPair {
+                                            gui_tree_id: gui_tree.id,
+                                            gui_node_id: key,
+                                        },
                                         event: GuiEvent::HoverEnter,
                                     });
-                                    mouse_pointer_state.captured_node = Some(key);
+                                    mouse_pointer_state.hovered_node = Some(GuiTreeNodeIdPair {
+                                        gui_tree_id: gui_tree.id,
+                                        gui_node_id: key,
+                                    });
                                 }
                                 return true;
                             }
@@ -598,6 +675,106 @@ impl GuiManager {
         }
 
         false
+    }
+
+    fn update_node_visuals(&mut self, pair: GuiTreeNodeIdPair) {
+        if let Some(node) = self.gui_context.nodes.get_mut(pair.gui_node_id)
+            && let Some(tree) = self.gui_trees.get_tree_mut(pair.gui_tree_id)
+        {
+            match node.widget_type {
+                Widget::Button => {
+                    if let Some(button_state) = self
+                        .gui_context
+                        .secondary_maps
+                        .button_states
+                        .get_mut(pair.gui_node_id)
+                    {
+                        let is_hovered =
+                            if let Some(hovered_pair) = self.mouse_pointer_state.hovered_node {
+                                pair.gui_node_id == hovered_pair.gui_node_id
+                            } else {
+                                false
+                            };
+
+                        let is_pressed = if let Some(left_pressed_pair) =
+                            self.mouse_pointer_state.left_pressed_node
+                        {
+                            pair.gui_node_id == left_pressed_pair.gui_node_id
+                        } else {
+                            false
+                        };
+
+                        let next_state = match (is_hovered, is_pressed) {
+                            (true, true) => ButtonState::Pressed,
+                            (true, false) | (false, true) => ButtonState::Hovered,
+                            (false, false) => ButtonState::Normal,
+                        };
+
+                        if *button_state != next_state {
+                            *button_state = next_state;
+
+                            if let Some(button_style) = self
+                                .gui_context
+                                .secondary_maps
+                                .button_styles
+                                .get(pair.gui_node_id)
+                            {
+                                let mut render_dirty = false;
+                                match next_state {
+                                    ButtonState::Normal => {
+                                        node.style_attributes = button_style.normal_style;
+                                        render_dirty = true;
+                                    }
+                                    ButtonState::Hovered => {
+                                        if let Some(hovered_style) = button_style.hovered_style {
+                                            if let Some(fill_color) = hovered_style.fill_color {
+                                                node.style_attributes.fill_color = fill_color;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(border_color) = hovered_style.border_color {
+                                                node.style_attributes.border_color = border_color;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(border_width) = hovered_style.border_width {
+                                                node.style_attributes.border_width = border_width;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(corner_radii) = hovered_style.corner_radii {
+                                                node.style_attributes.corner_radii = corner_radii;
+                                                render_dirty = true;
+                                            }
+                                        }
+                                    }
+                                    ButtonState::Pressed => {
+                                        if let Some(pressed_style) = button_style.pressed_style {
+                                            if let Some(fill_color) = pressed_style.fill_color {
+                                                node.style_attributes.fill_color = fill_color;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(border_color) = pressed_style.border_color {
+                                                node.style_attributes.border_color = border_color;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(border_width) = pressed_style.border_width {
+                                                node.style_attributes.border_width = border_width;
+                                                render_dirty = true;
+                                            }
+                                            if let Some(corner_radii) = pressed_style.corner_radii {
+                                                node.style_attributes.corner_radii = corner_radii;
+                                                render_dirty = true;
+                                            }
+                                        }
+                                    }
+                                    ButtonState::Disabled => todo!(),
+                                }
+                                tree.render_dirty = render_dirty;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn compute_layout(
@@ -695,11 +872,12 @@ impl GuiManager {
         if let Some(node) = nodes.get(key) {
             if node.measure_arrange_dirty || screen_resized {
                 let desired_size = match node.widget_type {
-                    Widget::Container => Self::aggregate_children(node, nodes, secondary_maps)
-                        .clamp(
+                    Widget::Container | Widget::Button => {
+                        Self::aggregate_children(node, nodes, secondary_maps).clamp(
                             node.layout_attributes.min_size,
                             node.layout_attributes.max_size,
-                        ),
+                        )
+                    }
                     Widget::Label(ref label_props) => {
                         let text_cache =
                             if let Some(text_cache) = secondary_maps.text_cache.get_mut(key) {
@@ -1330,7 +1508,7 @@ impl GuiRenderer {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct GuiStyleAttributes {
     pub fill_color: Vec4,
     pub border_color: Vec4,
