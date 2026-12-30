@@ -734,6 +734,18 @@ impl GuiManager {
                                 match next_state {
                                     ButtonState::Normal => {
                                         node.style_attributes = button_style.normal_style.style;
+                                        if let Some(normal_style_image_props) =
+                                            button_style.normal_style.image
+                                        {
+                                            if let Some(image_props) = self
+                                                .gui_context
+                                                .secondary_maps
+                                                .image_properties
+                                                .get_mut(pair.gui_node_id)
+                                            {
+                                                *image_props = normal_style_image_props;
+                                            }
+                                        }
                                         render_dirty = true;
                                     }
                                     ButtonState::Hovered => {
@@ -754,6 +766,18 @@ impl GuiManager {
                                                 node.style_attributes.corner_radii = corner_radii;
                                                 render_dirty = true;
                                             }
+                                            if let Some(hovered_style_image_props) =
+                                                hovered_style.image
+                                            {
+                                                if let Some(image_props) = self
+                                                    .gui_context
+                                                    .secondary_maps
+                                                    .image_properties
+                                                    .get_mut(pair.gui_node_id)
+                                                {
+                                                    *image_props = hovered_style_image_props;
+                                                }
+                                            }
                                         }
                                     }
                                     ButtonState::Pressed => {
@@ -773,6 +797,18 @@ impl GuiManager {
                                             if let Some(corner_radii) = pressed_style.corner_radii {
                                                 node.style_attributes.corner_radii = corner_radii;
                                                 render_dirty = true;
+                                            }
+                                            if let Some(pressed_style_image_props) =
+                                                pressed_style.image
+                                            {
+                                                if let Some(image_props) = self
+                                                    .gui_context
+                                                    .secondary_maps
+                                                    .image_properties
+                                                    .get_mut(pair.gui_node_id)
+                                                {
+                                                    *image_props = pressed_style_image_props;
+                                                }
                                             }
                                         }
                                     }
