@@ -72,8 +72,8 @@ pub struct ImageProperties {
 pub enum Widget {
     Button,
     Container,
-    Image(ImageProperties),
-    Label(LabelProperties),
+    Image,
+    Label,
 }
 
 pub struct ShapedGlyph {
@@ -116,11 +116,18 @@ pub struct GuiStyleAttributeModifiers {
     pub border_color: Option<Vec4>,
     pub border_width: Option<f32>,
     pub corner_radii: Option<Vec4>,
+    pub image: Option<ImageProperties>,
+}
+
+#[derive(Copy, Clone, Default)]
+pub struct GuiStyleAndImageAttributes {
+    pub style: GuiStyleAttributes,
+    pub image: Option<ImageProperties>,
 }
 
 #[derive(Copy, Clone, Default)]
 pub struct ButtonStyle {
-    pub normal_style: GuiStyleAttributes,
+    pub normal_style: GuiStyleAndImageAttributes,
     pub hovered_style: Option<GuiStyleAttributeModifiers>,
     pub pressed_style: Option<GuiStyleAttributeModifiers>,
     pub disabled_style: Option<GuiStyleAttributeModifiers>,
@@ -140,6 +147,8 @@ pub struct GuiContextSecondaryMaps {
     pub text_cache: SparseSecondaryMap<GuiNodeId, TextCache>,
     pub button_states: SparseSecondaryMap<GuiNodeId, ButtonState>,
     pub button_styles: SparseSecondaryMap<GuiNodeId, ButtonStyle>,
+    pub image_properties: SparseSecondaryMap<GuiNodeId, ImageProperties>,
+    pub label_properties: SparseSecondaryMap<GuiNodeId, LabelProperties>,
 }
 
 impl GuiContextSecondaryMaps {
@@ -149,6 +158,8 @@ impl GuiContextSecondaryMaps {
             text_cache: SparseSecondaryMap::new(),
             button_states: SparseSecondaryMap::new(),
             button_styles: SparseSecondaryMap::new(),
+            image_properties: SparseSecondaryMap::new(),
+            label_properties: SparseSecondaryMap::new(),
         }
     }
 }
@@ -722,7 +733,7 @@ impl GuiManager {
                                 let mut render_dirty = false;
                                 match next_state {
                                     ButtonState::Normal => {
-                                        node.style_attributes = button_style.normal_style;
+                                        node.style_attributes = button_style.normal_style.style;
                                         render_dirty = true;
                                     }
                                     ButtonState::Hovered => {
@@ -878,48 +889,56 @@ impl GuiManager {
                             node.layout_attributes.max_size,
                         )
                     }
-                    Widget::Label(ref label_props) => {
-                        let text_cache =
-                            if let Some(text_cache) = secondary_maps.text_cache.get_mut(key) {
-                                text_cache.text_bounds = Vec2::splat(0.0);
-                                text_cache.shaped_glyphs.clear();
-                                text_cache
-                            } else {
-                                secondary_maps.text_cache.insert(key, TextCache::default());
-                                secondary_maps.text_cache.get_mut(key).unwrap()
-                            };
-
-                        let font_spec = &font_metrics[label_props.font_id.0 as usize];
-                        let mut total_height: f32 = 0.0;
-                        let mut cursor_position = 0.0;
-                        for character in label_props.text.chars() {
-                            let char_spec =
-                                if let Some(char_spec) = font_spec.glyphs.get(&character) {
-                                    char_spec
+                    Widget::Label => {
+                        if let Some(label_props) = secondary_maps.label_properties.get(key) {
+                            let text_cache =
+                                if let Some(text_cache) = secondary_maps.text_cache.get_mut(key) {
+                                    text_cache.text_bounds = Vec2::splat(0.0);
+                                    text_cache.shaped_glyphs.clear();
+                                    text_cache
                                 } else {
-                                    font_spec.glyphs.get(&'*').unwrap()
+                                    secondary_maps.text_cache.insert(key, TextCache::default());
+                                    secondary_maps.text_cache.get_mut(key).unwrap()
                                 };
-                            if let Some(size) = char_spec.size {
-                                let mut position = char_spec.position * label_props.font_size;
-                                position.x += cursor_position;
 
-                                text_cache.shaped_glyphs.push(ShapedGlyph {
-                                    offset: position,
-                                    size: size * label_props.font_size,
-                                    uv_bounds: char_spec.uv_bounds,
-                                });
+                            let font_spec = &font_metrics[label_props.font_id.0 as usize];
+                            let mut total_height: f32 = 0.0;
+                            let mut cursor_position = 0.0;
+                            for character in label_props.text.chars() {
+                                let char_spec =
+                                    if let Some(char_spec) = font_spec.glyphs.get(&character) {
+                                        char_spec
+                                    } else {
+                                        font_spec.glyphs.get(&'*').unwrap()
+                                    };
+                                if let Some(size) = char_spec.size {
+                                    let mut position = char_spec.position * label_props.font_size;
+                                    position.x += cursor_position;
 
-                                total_height = total_height.max(size.y);
+                                    text_cache.shaped_glyphs.push(ShapedGlyph {
+                                        offset: position,
+                                        size: size * label_props.font_size,
+                                        uv_bounds: char_spec.uv_bounds,
+                                    });
+
+                                    total_height = total_height.max(size.y);
+                                }
+
+                                cursor_position += char_spec.advance * label_props.font_size;
                             }
 
-                            cursor_position += char_spec.advance * label_props.font_size;
+                            text_cache.text_bounds = Vec2::new(cursor_position, total_height);
+                            text_cache.text_bounds
+                        } else {
+                            Vec2::new(0.0, 0.0)
                         }
-
-                        text_cache.text_bounds = Vec2::new(cursor_position, total_height);
-                        text_cache.text_bounds
                     }
-                    Widget::Image(image_props) => {
-                        image_props.source_size.max(node.layout_attributes.min_size)
+                    Widget::Image => {
+                        if let Some(image_props) = secondary_maps.image_properties.get(key) {
+                            image_props.source_size.max(node.layout_attributes.min_size)
+                        } else {
+                            Vec2::new(0.0, 0.0)
+                        }
                     }
                 };
 
@@ -1298,8 +1317,10 @@ impl GuiRenderer {
             if let Some(node) = gui_context.nodes.get(key) {
                 if let Some(final_rect) = gui_context.secondary_maps.gui_rects.get(key) {
                     match node.widget_type {
-                        Widget::Label(ref label_props) => {
+                        Widget::Label => {
                             if let Some(text_cache) = gui_context.secondary_maps.text_cache.get(key)
+                                && let Some(label_props) =
+                                    gui_context.secondary_maps.label_properties.get(key)
                             {
                                 current_font_id = label_props.font_id;
 
@@ -1358,94 +1379,47 @@ impl GuiRenderer {
                                 }
                             }
                         }
-                        Widget::Image(image_props) => {
-                            current_texture_id = image_props.texture_id;
-
-                            let mut uv_bounds = image_props.uv_bounds;
-                            let mut position = final_rect.final_position;
-                            let mut size = final_rect.final_size;
-
-                            if image_props.source_size.x > 0.0
-                                && image_props.source_size.y > 0.0
-                                && final_rect.final_size.x > 0.0
-                                && final_rect.final_size.y > 0.0
+                        Widget::Image => {
+                            if let Some(image_props) =
+                                gui_context.secondary_maps.image_properties.get(key)
                             {
-                                let image_aspect_ratio =
-                                    image_props.source_size.x / image_props.source_size.y;
-                                let rectangle_aspect_ratio =
-                                    final_rect.final_size.x / final_rect.final_size.y;
-
-                                match image_props.image_fit {
-                                    ImageFit::Stretch => {}
-                                    ImageFit::Contain => {
-                                        // image is wider than the container: adjust height and center vertically
-                                        if image_aspect_ratio > rectangle_aspect_ratio {
-                                            let new_height =
-                                                final_rect.final_size.x / image_aspect_ratio;
-                                            position.y +=
-                                                (final_rect.final_size.y - new_height) / 2.0;
-                                            size.y = new_height;
-                                        }
-                                        // image is taller than the container: adjust width and center horizontally
-                                        else {
-                                            let new_width =
-                                                final_rect.final_size.y * image_aspect_ratio;
-                                            position.x +=
-                                                (final_rect.final_size.x - new_width) / 2.0;
-                                            size.x = new_width;
-                                        }
-                                    }
-                                    ImageFit::Cover => {
-                                        let u_middle = uv_bounds.xz().element_sum() / 2.0;
-                                        let v_middle = uv_bounds.yw().element_sum() / 2.0;
-                                        let u_half_size = (uv_bounds.z - uv_bounds.x) / 2.0;
-                                        let v_half_size = (uv_bounds.w - uv_bounds.y) / 2.0;
-
-                                        // image is wider than the container: crop left and right uvs
-                                        if image_aspect_ratio > rectangle_aspect_ratio {
-                                            let scale = rectangle_aspect_ratio / image_aspect_ratio;
-                                            uv_bounds.x = u_middle - u_half_size * scale;
-                                            uv_bounds.z = u_middle + u_half_size * scale;
-                                        }
-                                        // image is taller than the container: crop top and bottom uvs
-                                        else {
-                                            let scale = image_aspect_ratio / rectangle_aspect_ratio;
-                                            uv_bounds.y = v_middle - v_half_size * scale;
-                                            uv_bounds.w = v_middle + v_half_size * scale;
-                                        }
-                                    }
-                                    ImageFit::Original => {
-                                        position += (final_rect.final_position
-                                            - image_props.source_size)
-                                            / 2.0;
-                                        size = image_props.source_size;
-                                    }
-                                };
+                                current_texture_id = Self::generate_image_render_instances(
+                                    image_props,
+                                    final_rect,
+                                    current_font_id,
+                                    node.style_attributes,
+                                    render_list,
+                                );
                             }
-
-                            if image_props.mirror_x {
-                                uv_bounds = uv_bounds.zyxw();
+                        }
+                        Widget::Button => {
+                            if let Some(image_props) =
+                                gui_context.secondary_maps.image_properties.get(key)
+                            {
+                                current_texture_id = Self::generate_image_render_instances(
+                                    image_props,
+                                    final_rect,
+                                    current_font_id,
+                                    node.style_attributes,
+                                    render_list,
+                                );
+                            } else {
+                                render_list.push_quad(
+                                    current_font_id,
+                                    current_texture_id,
+                                    GuiElementInstance {
+                                        position: final_rect.final_position,
+                                        size: final_rect.final_size,
+                                        uv_bounds: Vec4::default(),
+                                        fill_color: node.style_attributes.fill_color,
+                                        border_color: node.style_attributes.border_color,
+                                        corner_radii: node.style_attributes.corner_radii,
+                                        border_width: node.style_attributes.border_width,
+                                        mode: 0,
+                                        _padding: Default::default(),
+                                    },
+                                );
                             }
-
-                            if image_props.mirror_y {
-                                uv_bounds = uv_bounds.xwzy();
-                            }
-
-                            render_list.push_quad(
-                                current_font_id,
-                                image_props.texture_id,
-                                GuiElementInstance {
-                                    position,
-                                    size,
-                                    uv_bounds,
-                                    fill_color: node.style_attributes.fill_color,
-                                    border_color: node.style_attributes.border_color,
-                                    corner_radii: node.style_attributes.corner_radii,
-                                    border_width: node.style_attributes.border_width,
-                                    mode: 1,
-                                    _padding: Default::default(),
-                                },
-                            );
                         }
                         _ => {
                             render_list.push_quad(
@@ -1472,6 +1446,94 @@ impl GuiRenderer {
         render_list
             .gui_element_vec_buffer
             .update_buffer_data(&render_engine.device, &render_engine.queue);
+    }
+
+    fn generate_image_render_instances(
+        image_props: &ImageProperties,
+        final_rect: &GuiRect,
+        current_font_id: FontAtlasTextureId,
+        style_attributes: GuiStyleAttributes,
+        render_list: &mut RenderList,
+    ) -> TextureId {
+        let mut uv_bounds = image_props.uv_bounds;
+        let mut position = final_rect.final_position;
+        let mut size = final_rect.final_size;
+
+        if image_props.source_size.x > 0.0
+            && image_props.source_size.y > 0.0
+            && final_rect.final_size.x > 0.0
+            && final_rect.final_size.y > 0.0
+        {
+            let image_aspect_ratio = image_props.source_size.x / image_props.source_size.y;
+            let rectangle_aspect_ratio = final_rect.final_size.x / final_rect.final_size.y;
+
+            match image_props.image_fit {
+                ImageFit::Stretch => {}
+                ImageFit::Contain => {
+                    // image is wider than the container: adjust height and center vertically
+                    if image_aspect_ratio > rectangle_aspect_ratio {
+                        let new_height = final_rect.final_size.x / image_aspect_ratio;
+                        position.y += (final_rect.final_size.y - new_height) / 2.0;
+                        size.y = new_height;
+                    }
+                    // image is taller than the container: adjust width and center horizontally
+                    else {
+                        let new_width = final_rect.final_size.y * image_aspect_ratio;
+                        position.x += (final_rect.final_size.x - new_width) / 2.0;
+                        size.x = new_width;
+                    }
+                }
+                ImageFit::Cover => {
+                    let u_middle = uv_bounds.xz().element_sum() / 2.0;
+                    let v_middle = uv_bounds.yw().element_sum() / 2.0;
+                    let u_half_size = (uv_bounds.z - uv_bounds.x) / 2.0;
+                    let v_half_size = (uv_bounds.w - uv_bounds.y) / 2.0;
+
+                    // image is wider than the container: crop left and right uvs
+                    if image_aspect_ratio > rectangle_aspect_ratio {
+                        let scale = rectangle_aspect_ratio / image_aspect_ratio;
+                        uv_bounds.x = u_middle - u_half_size * scale;
+                        uv_bounds.z = u_middle + u_half_size * scale;
+                    }
+                    // image is taller than the container: crop top and bottom uvs
+                    else {
+                        let scale = image_aspect_ratio / rectangle_aspect_ratio;
+                        uv_bounds.y = v_middle - v_half_size * scale;
+                        uv_bounds.w = v_middle + v_half_size * scale;
+                    }
+                }
+                ImageFit::Original => {
+                    position += (final_rect.final_position - image_props.source_size) / 2.0;
+                    size = image_props.source_size;
+                }
+            };
+        }
+
+        if image_props.mirror_x {
+            uv_bounds = uv_bounds.zyxw();
+        }
+
+        if image_props.mirror_y {
+            uv_bounds = uv_bounds.xwzy();
+        }
+
+        render_list.push_quad(
+            current_font_id,
+            image_props.texture_id,
+            GuiElementInstance {
+                position,
+                size,
+                uv_bounds,
+                fill_color: style_attributes.fill_color,
+                border_color: style_attributes.border_color,
+                corner_radii: style_attributes.corner_radii,
+                border_width: style_attributes.border_width,
+                mode: 1,
+                _padding: Default::default(),
+            },
+        );
+
+        image_props.texture_id
     }
 
     pub fn render(
